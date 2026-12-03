@@ -7,11 +7,13 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -34,10 +36,9 @@ class MainActivity : ComponentActivity() {
 }
 
 private fun loadLessons(c: Context): Map<LocalDate, List<Lesson>> {
-    val ics = Store.ics(c)
-    if (ics.isEmpty()) return emptyMap()
+    if (!hasSchedule(c)) return emptyMap()
     val today = LocalDate.now()
-    return parseIcs(ics, today, today.plusDays(13)).groupBy { it.start.toLocalDate() }
+    return lessonsBetween(c, today, today.plusDays(13)).groupBy { it.start.toLocalDate() }
 }
 
 private fun pinWidget(c: Context): Boolean {
@@ -54,6 +55,9 @@ private fun Screen(shared: String?) {
     var url by remember { mutableStateOf(shared ?: Store.url(ctx)) }
     var status by remember { mutableStateOf("") }
     var lessons by remember { mutableStateOf(loadLessons(ctx)) }
+    var groups by remember { mutableStateOf(availableGroups(ctx)) }
+    var group by remember { mutableStateOf(Store.group(ctx)) }
+    val current = if (group in groups) group else groups.firstOrNull() ?: ""
     val tf = remember { DateTimeFormatter.ofPattern("HH:mm") }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
@@ -62,7 +66,7 @@ private fun Screen(shared: String?) {
         OutlinedTextField(
             value = url,
             onValueChange = { url = it },
-            label = { Text("Ссылка на расписание (.ics / webcal)") },
+            label = { Text("Ссылка: календарь .ics или таблица Google") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
         )
@@ -74,6 +78,7 @@ private fun Screen(shared: String?) {
                     val r = refreshSchedule(ctx, url)
                     r.onSuccess { n ->
                         status = "Готово. Занятий на ближайшие 30 дней: $n"
+                        groups = availableGroups(ctx)
                         lessons = loadLessons(ctx)
                         schedulePeriodicRefresh(ctx)
                     }.onFailure { status = "Ошибка: ${it.message}" }
@@ -89,6 +94,25 @@ private fun Screen(shared: String?) {
         if (status.isNotEmpty()) Text(status, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
 
         LazyColumn(Modifier.padding(top = 12.dp)) {
+            if (groups.isNotEmpty()) {
+                item {
+                    Text("Ваша группа", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                items(groups) { g ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            Store.setGroup(ctx, g)
+                            group = g
+                            lessons = loadLessons(ctx)
+                            updateWidgets(ctx)
+                        }.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = g == current, onClick = null)
+                        Text(g, Modifier.padding(start = 8.dp))
+                    }
+                }
+            }
             lessons.forEach { (day, list) ->
                 item {
                     Text(

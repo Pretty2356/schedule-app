@@ -20,7 +20,7 @@ class ScheduleWidget : AppWidgetProvider() {
         private val tf = DateTimeFormatter.ofPattern("HH:mm")
 
         fun render(c: Context, m: AppWidgetManager, ids: IntArray) {
-            val noSchedule = Store.ics(c).isEmpty()
+            val noSchedule = !hasSchedule(c)
             val (day, list) = nextLessons(c)
             val pi = PendingIntent.getActivity(
                 c, 0, Intent(c, MainActivity::class.java),
