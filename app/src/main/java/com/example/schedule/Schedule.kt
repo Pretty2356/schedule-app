@@ -41,19 +41,23 @@ fun lessonsBetween(c: Context, from: LocalDate, to: LocalDate): List<Lesson> {
 fun availableGroups(c: Context): List<String> =
     if (Store.kind(c) == "sheet") sheetGroups(Store.data(c)) else emptyList()
 
+private const val NO_SCHEDULE =
+    "Не нашёл расписание: в первой колонке таблицы нужны даты вида 30.11.2026. Для Google Таблицы используйте ссылку из «Опубликовать в интернете»"
+
 private fun normalizeUrl(raw: String): String {
-    var link = raw.trim().replace(Regex("^webcals?", RegexOption.IGNORE_CASE), "https")
-    // Обычная ссылка на таблицу (…/d/ID/edit) -> страница для просмотра
-    val m = Regex("docs\\.google\\.com/spreadsheets/d/([A-Za-z0-9_-]{20,})/(?:edit|view|htmlview)").find(link)
-    if (m != null && !link.contains("/d/e/")) {
-        val gid = Regex("gid=(\\d+)").find(link)?.groupValues?.get(1)
-        link = "https://docs.google.com/spreadsheets/d/${m.groupValues[1]}/htmlview" +
-            (if (gid != null) "?gid=$gid" else "")
+    val link = raw.trim().replace(Regex("^webcals?", RegexOption.IGNORE_CASE), "https")
+    // Опубликованная таблица (…/d/e/ID/pubhtml или /pub) -> выгрузка всех листов в xlsx
+    val pub = Regex("(https://docs\\.google\\.com/spreadsheets/d/e/[A-Za-z0-9_-]+)/pub").find(link)
+    if (pub != null) return pub.groupValues[1] + "/pub?output=xlsx"
+    // Обычная ссылка на таблицу (…/d/ID/edit) -> выгрузка xlsx (нужен доступ «у кого есть ссылка»)
+    val std = Regex("docs\\.google\\.com/spreadsheets/d/([A-Za-z0-9_-]{20,})").find(link)
+    if (std != null && !link.contains("/d/e/")) {
+        return "https://docs.google.com/spreadsheets/d/${std.groupValues[1]}/export?format=xlsx"
     }
     return link
 }
 
-/** Скачивает расписание: .ics-календарь или Google Таблицу (опубликованную как веб-страница). */
+/** Скачивает расписание: .ics-календарь или Google Таблицу. */
 suspend fun refreshSchedule(c: Context, rawUrl: String): Result<Int> = withContext(Dispatchers.IO) {
     runCatching {
         val conn = URL(normalizeUrl(rawUrl)).openConnection() as HttpURLConnection
@@ -61,13 +65,22 @@ suspend fun refreshSchedule(c: Context, rawUrl: String): Result<Int> = withConte
         conn.readTimeout = 30000
         conn.instanceFollowRedirects = true
         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) Schedule/1.0")
-        val text = conn.inputStream.bufferedReader().use { it.readText() }
-        if (text.contains("BEGIN:VCALENDAR")) {
-            Store.save(c, rawUrl.trim(), "ics", text)
+        if (conn.responseCode !in 200..299) {
+            error("Сервер ответил кодом ${conn.responseCode}. Проверьте, что таблица опубликована")
+        }
+        val bytes = conn.inputStream.use { it.readBytes() }
+        val isZip = bytes.size > 3 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
+        if (isZip) {
+            val dump = xlsxToDump(bytes) ?: error(NO_SCHEDULE)
+            Store.save(c, rawUrl.trim(), "sheet", dump)
         } else {
-            val table = extractSheetTable(text)
-                ?: error("Не нашёл расписание по ссылке. Для Google Таблицы: Файл → Поделиться → Опубликовать в интернете → «Веб-страница»")
-            Store.save(c, rawUrl.trim(), "sheet", table)
+            val text = String(bytes, Charsets.UTF_8)
+            if (text.contains("BEGIN:VCALENDAR")) {
+                Store.save(c, rawUrl.trim(), "ics", text)
+            } else {
+                val dump = htmlToDump(text) ?: error(NO_SCHEDULE)
+                Store.save(c, rawUrl.trim(), "sheet", dump)
+            }
         }
         updateWidgets(c)
         val today = LocalDate.now()
