@@ -89,9 +89,7 @@ suspend fun refreshSchedule(c: Context, rawUrl: String): Result<Int> = withConte
 }
 
 fun updateWidgets(c: Context) {
-    val m = AppWidgetManager.getInstance(c)
-    val ids = m.getAppWidgetIds(ComponentName(c, ScheduleWidget::class.java))
-    if (ids.isNotEmpty()) ScheduleWidget.render(c, m, ids)
+    Widgets.updateAll(c)
 }
 
 /** Ближайший день с ещё не закончившимися занятиями и список этих занятий. */
