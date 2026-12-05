@@ -279,5 +279,3 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
         }
     }
 }
-
-private fun Modifier: Modifier = this.statusBarsPadding()
