@@ -89,18 +89,18 @@ object Settings {
     fun accentPair(): AccentDef = Accents[accent.coerceIn(0, Accents.lastIndex)]
     fun themeDef(): ThemeDef = Themes[theme.coerceIn(0, Themes.lastIndex)]
 
-    fun setTheme(v: Int) { theme = v; put("theme", v) }
-    fun setAccent(v: Int) { accent = v; put("accent", v) }
-    fun setSnow(v: Boolean) { snow = v; put("snow", v) }
-    fun setSnowCount(v: Int) { snowCount = v; put("snowCount", v) }
-    fun setGlass(v: Float) { glass = v; put("glass", v) }
-    fun setCardByAccent(v: Boolean) { cardByAccent = v; put("cardByAccent", v) }
-    fun setRemind(v: Int) { remind = v; put("remind", v) }
-    fun setChatNotify(v: Boolean) { chatNotify = v; put("chatNotify", v) }
+    fun saveTheme(v: Int) { theme = v; put("theme", v) }
+    fun saveAccent(v: Int) { accent = v; put("accent", v) }
+    fun saveSnow(v: Boolean) { snow = v; put("snow", v) }
+    fun saveSnowCount(v: Int) { snowCount = v; put("snowCount", v) }
+    fun saveGlass(v: Float) { glass = v; put("glass", v) }
+    fun saveCardByAccent(v: Boolean) { cardByAccent = v; put("cardByAccent", v) }
+    fun saveRemind(v: Int) { remind = v; put("remind", v) }
+    fun saveChatNotify(v: Boolean) { chatNotify = v; put("chatNotify", v) }
     fun setServer(url: String, key: String) {
         serverUrl = url; serverKey = key
         put("serverUrl", url); put("serverKey", key)
     }
-    fun setRepo(v: String) { repo = v; put("repo", v) }
-    fun setAutoUpdate(v: Boolean) { autoUpdate = v; put("autoUpdate", v) }
+    fun saveRepo(v: String) { repo = v; put("repo", v) }
+    fun saveAutoUpdate(v: Boolean) { autoUpdate = v; put("autoUpdate", v) }
 }

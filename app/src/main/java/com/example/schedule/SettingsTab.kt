@@ -207,7 +207,7 @@ private fun AppearancePage() {
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Themes.forEachIndexed { i, t ->
-                GlassChip(t.name, i == Settings.theme) { Settings.setTheme(i) }
+                GlassChip(t.name, i == Settings.theme) { Settings.saveTheme(i) }
             }
         }
     }
@@ -226,7 +226,7 @@ private fun AppearancePage() {
                         .clip(CircleShape)
                         .background(Brush.linearGradient(listOf(a.a, a.b)))
                         .then(if (sel) Modifier.border(3.dp, Color.White, CircleShape) else Modifier)
-                        .clickable { Settings.setAccent(i) }
+                        .clickable { Settings.saveAccent(i) }
                 )
             }
         }
@@ -236,13 +236,13 @@ private fun AppearancePage() {
     GlassCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("❄️ Снег", fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Switch(checked = Settings.snow, onCheckedChange = { Settings.setSnow(it) }, colors = switchColors)
+            Switch(checked = Settings.snow, onCheckedChange = { Settings.saveSnow(it) }, colors = switchColors)
         }
         if (Settings.snow) {
             Text("Количество снежинок: ${Settings.snowCount}", Modifier.padding(top = 8.dp), fontSize = 13.sp, color = Color.White.copy(alpha = 0.75f))
             Slider(
                 value = Settings.snowCount.toFloat(),
-                onValueChange = { Settings.setSnowCount(it.toInt()) },
+                onValueChange = { Settings.saveSnowCount(it.toInt()) },
                 valueRange = 10f..200f,
                 colors = sliderColors
             )
@@ -253,7 +253,7 @@ private fun AppearancePage() {
         Text("Прозрачность стекла", fontSize = 17.sp, fontWeight = FontWeight.Bold)
         Slider(
             value = Settings.glass,
-            onValueChange = { Settings.setGlass(it) },
+            onValueChange = { Settings.saveGlass(it) },
             valueRange = 0.08f..0.40f,
             colors = sliderColors
         )
@@ -262,8 +262,8 @@ private fun AppearancePage() {
     GlassCard(Modifier.fillMaxWidth()) {
         Text("Карточка следующей пары", fontSize = 17.sp, fontWeight = FontWeight.Bold)
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassChip("Цвет предмета", !Settings.cardByAccent) { Settings.setCardByAccent(false) }
-            GlassChip("Цвет приложения", Settings.cardByAccent) { Settings.setCardByAccent(true) }
+            GlassChip("Цвет предмета", !Settings.cardByAccent) { Settings.saveCardByAccent(false) }
+            GlassChip("Цвет приложения", Settings.cardByAccent) { Settings.saveCardByAccent(true) }
         }
     }
 }
@@ -287,7 +287,7 @@ private fun NotificationsPage(ctx: Context) {
         ) {
             listOf(0, 5, 10, 15, 30).forEach { m ->
                 GlassChip(if (m == 0) "Выкл" else "$m мин", Settings.remind == m) {
-                    Settings.setRemind(m)
+                    Settings.saveRemind(m)
                     if (m > 0 && needPerm) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     Notify.scheduleLesson(ctx)
                 }
@@ -311,7 +311,7 @@ private fun NotificationsPage(ctx: Context) {
             Switch(
                 checked = Settings.chatNotify,
                 onCheckedChange = {
-                    Settings.setChatNotify(it)
+                    Settings.saveChatNotify(it)
                     if (it && needPerm) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     Notify.scheduleChat(ctx)
                 },
@@ -408,7 +408,7 @@ private fun UpdatePage(u: UpdateState) {
         Text("Установлена сборка ${BuildConfig.VERSION_CODE}", fontSize = 17.sp, fontWeight = FontWeight.Bold)
         OutlinedTextField(
             value = repo,
-            onValueChange = { repo = it; Settings.setRepo(it.trim()) },
+            onValueChange = { repo = it; Settings.saveRepo(it.trim()) },
             label = { Text("Репозиторий GitHub (владелец/имя)") },
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
@@ -452,7 +452,7 @@ private fun UpdatePage(u: UpdateState) {
             Text("Проверять при запуске", fontSize = 16.sp, modifier = Modifier.weight(1f))
             Switch(
                 checked = Settings.autoUpdate,
-                onCheckedChange = { Settings.setAutoUpdate(it) },
+                onCheckedChange = { Settings.saveAutoUpdate(it) },
                 colors = SwitchDefaults.colors(
                     checkedTrackColor = accent.a,
                     checkedThumbColor = Color.White,
