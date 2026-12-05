@@ -83,6 +83,7 @@ suspend fun refreshSchedule(c: Context, rawUrl: String): Result<Int> = withConte
             }
         }
         updateWidgets(c)
+        Notify.scheduleLesson(c)
         val today = LocalDate.now()
         lessonsBetween(c, today, today.plusDays(30)).size
     }

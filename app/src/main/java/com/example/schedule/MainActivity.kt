@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
@@ -31,8 +32,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -44,6 +47,10 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+        Settings.init(this)
+        Notify.channels(this)
+        Notify.scheduleLesson(this)
+        Notify.scheduleChat(this)
         val shared = if (intent?.action == Intent.ACTION_SEND)
             intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() else null
         setContent {
@@ -54,7 +61,9 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val TABS = listOf("📅" to "Сегодня", "🗓" to "Неделя", "🔗" to "Источник", "🧩" to "Виджеты")
+private val TABS = listOf(
+    "📅" to "Сегодня", "🗓" to "Неделя", "💬" to "Чаты", "👤" to "Профиль", "⚙️" to "Ещё"
+)
 
 private fun loadLessons(c: Context): Map<LocalDate, List<Lesson>> {
     if (!hasSchedule(c)) return emptyMap()
@@ -62,7 +71,7 @@ private fun loadLessons(c: Context): Map<LocalDate, List<Lesson>> {
     return lessonsBetween(c, today, today.plusDays(13)).groupBy { it.start.toLocalDate() }
 }
 
-private fun pinWidget(c: Context, cls: Class<*>) {
+internal fun pinWidget(c: Context, cls: Class<*>) {
     val m = AppWidgetManager.getInstance(c)
     if (m.isRequestPinAppWidgetSupported) {
         m.requestPinAppWidget(ComponentName(c, cls), null, null)
@@ -75,21 +84,45 @@ private fun pinWidget(c: Context, cls: Class<*>) {
 private fun App(shared: String?) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    // --- расписание
     var url by remember { mutableStateOf(shared ?: Store.url(ctx)) }
     var status by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var lessons by remember { mutableStateOf(loadLessons(ctx)) }
     var groups by remember { mutableStateOf(availableGroups(ctx)) }
     var group by remember { mutableStateOf(Store.group(ctx)) }
-    var tab by remember { mutableIntStateOf(if (shared != null || !hasSchedule(ctx)) 2 else 0) }
+    val current = if (group in groups) group else groups.firstOrNull() ?: ""
+
+    // --- навигация
+    var tab by remember { mutableIntStateOf(if (shared != null || !hasSchedule(ctx)) 4 else 0) }
+    var settingsPage by remember { mutableIntStateOf(if (shared != null || !hasSchedule(ctx)) 1 else 0) }
+    var chatRoom by remember { mutableStateOf<String?>(null) }
     var now by remember { mutableStateOf(LocalDateTime.now()) }
+
+    // --- аккаунт
+    var user by remember { mutableStateOf(Session.user(ctx)) }
+
+    // --- обновление приложения
+    var update by remember { mutableStateOf<Updater.Info?>(null) }
+    var updMsg by remember { mutableStateOf("") }
+    var updProgress by remember { mutableIntStateOf(-1) }
+    var updBusy by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         while (true) {
             delay(30_000)
             now = LocalDateTime.now()
         }
     }
-    val current = if (group in groups) group else groups.firstOrNull() ?: ""
+    LaunchedEffect(Unit) {
+        if (Settings.autoUpdate) {
+            val r = withContext(Dispatchers.IO) { Updater.check() }
+            r.onSuccess { update = it }
+        }
+    }
+
+    BackHandler(enabled = tab == 4 && settingsPage != 0) { settingsPage = 0 }
 
     val load: () -> Unit = {
         scope.launch {
@@ -110,33 +143,94 @@ private fun App(shared: String?) {
         group = g
         lessons = loadLessons(ctx)
         updateWidgets(ctx)
+        Notify.scheduleLesson(ctx)
     }
+    val checkUpdate: () -> Unit = {
+        scope.launch {
+            updBusy = true
+            updMsg = "Проверяю…"
+            val r = withContext(Dispatchers.IO) { Updater.check() }
+            r.onSuccess { i ->
+                update = i
+                updMsg = if (i == null) "У вас последняя версия" else "Доступна сборка ${i.build}"
+            }.onFailure { updMsg = "Ошибка: ${it.message}" }
+            updBusy = false
+        }
+    }
+    val installUpdate: () -> Unit = {
+        val i = update
+        if (i != null) {
+            scope.launch {
+                updBusy = true
+                updProgress = 0
+                updMsg = "Скачиваю…"
+                val r = withContext(Dispatchers.IO) { Updater.download(ctx, i) { p -> updProgress = p } }
+                r.onSuccess { f ->
+                    updMsg = "Открываю установщик…"
+                    Updater.install(ctx, f)
+                }.onFailure { updMsg = "Ошибка: ${it.message}" }
+                updBusy = false
+                updProgress = -1
+            }
+        }
+    }
+
+    val src = SourceState(url, { url = it }, status, loading, load, groups, current, pickGroup)
+    val upd = UpdateState(update, updMsg, updProgress, updBusy, checkUpdate, installUpdate)
+    val barHidden = tab == 2 && chatRoom != null
 
     Box(Modifier.fillMaxSize()) {
         GlassBackground(Modifier.fillMaxSize())
+        if (Settings.snow) Snowfall(Settings.snowCount, Modifier.fillMaxSize())
         Box(Modifier.fillMaxSize().statusBarsPadding()) {
             Crossfade(targetState = tab, label = "tab") { t ->
                 when (t) {
-                    0 -> TodayTab(lessons, now, hasSchedule(ctx)) { tab = 2 }
+                    0 -> TodayTab(lessons, now, hasSchedule(ctx), update, { tab = 4; settingsPage = 1 }, { tab = 4; settingsPage = 6 })
                     1 -> WeekTab(lessons, now)
-                    2 -> SourceTab(url, { url = it }, status, loading, load, groups, current, pickGroup)
-                    else -> WidgetsTab(ctx)
+                    2 -> ChatsTab(user, chatRoom, { chatRoom = it }, { tab = 3 }, { tab = 4; settingsPage = 5 })
+                    3 -> ProfileTab(user, { user = it }, current, { tab = 4; settingsPage = 5 })
+                    else -> SettingsTab(settingsPage, { settingsPage = it }, src, upd)
                 }
             }
         }
-        GlassBar(
-            TABS, tab, { tab = it },
-            Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-        )
+        if (!barHidden) {
+            GlassBar(
+                TABS, tab, { tab = it },
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+            )
+        }
     }
 }
 
 @Composable
-private fun Header(text: String) {
+internal fun Header(text: String) {
     Text(text, fontSize = 32.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+}
+
+/** Прокручиваемая страница с заголовком (и стрелкой «назад», если задана). */
+@Composable
+internal fun Page(title: String, onBack: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) {
+                Text(
+                    "‹", fontSize = 34.sp,
+                    modifier = Modifier.clickable(onClick = onBack).padding(end = 12.dp, bottom = 4.dp)
+                )
+            }
+            Header(title)
+        }
+        content()
+    }
 }
 
 private val listPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp)
@@ -148,7 +242,9 @@ private fun TodayTab(
     lessons: Map<LocalDate, List<Lesson>>,
     now: LocalDateTime,
     hasData: Boolean,
-    goSource: () -> Unit
+    update: Updater.Info?,
+    goSource: () -> Unit,
+    goUpdate: () -> Unit
 ) {
     val upcoming = lessons.values.flatten().filter { it.end.isAfter(now) }.sortedBy { it.start }
     val first = upcoming.firstOrNull()
@@ -157,12 +253,25 @@ private fun TodayTab(
 
     LazyColumn(contentPadding = listPadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { Header("Сегодня") }
+        if (update != null) {
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Text("⬆️ Доступно обновление", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Новая сборка ${update.build}. Ставится поверх, данные сохранятся.",
+                        Modifier.padding(top = 4.dp, bottom = 10.dp),
+                        fontSize = 13.sp, color = Color.White.copy(alpha = 0.75f)
+                    )
+                    GlassButton("Обновить", accent = true, onClick = goUpdate)
+                }
+            }
+        }
         if (!hasData) {
             item {
                 GlassCard(Modifier.fillMaxWidth()) {
                     Text("Расписание не добавлено", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        "Вставьте ссылку на календарь или таблицу на вкладке «Источник».",
+                        "Вставьте ссылку на календарь или таблицу в разделе «Ещё → Источник».",
                         Modifier.padding(top = 6.dp, bottom = 12.dp),
                         color = Color.White.copy(alpha = 0.75f)
                     )
@@ -199,7 +308,8 @@ private fun TodayTab(
 
 @Composable
 private fun NextCard(l: Lesson, now: LocalDateTime) {
-    val (c1, c2) = Palettes[paletteIndex(l.title)]
+    val accent = Settings.accentPair()
+    val (c1, c2) = if (Settings.cardByAccent) accent.a to accent.b else Palettes[paletteIndex(l.title)]
     val d = l.details()
     val ongoing = !l.start.isAfter(now)
     val sub = when {
@@ -290,7 +400,7 @@ private fun WeekTab(lessons: Map<LocalDate, List<Lesson>>, now: LocalDateTime) {
                 GlassCard(Modifier.fillMaxWidth()) {
                     Text("Пока нет данных", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     Text(
-                        "Добавьте расписание на вкладке «Источник».",
+                        "Добавьте расписание в разделе «Ещё → Источник».",
                         Modifier.padding(top = 6.dp),
                         color = Color.White.copy(alpha = 0.75f)
                     )
@@ -305,125 +415,5 @@ private fun WeekTab(lessons: Map<LocalDate, List<Lesson>>, now: LocalDateTime) {
                 }
             }
         }
-    }
-}
-
-// ---------------------------------------------------------------- Источник
-
-@Composable
-private fun SourceTab(
-    url: String,
-    onUrl: (String) -> Unit,
-    status: String,
-    loading: Boolean,
-    onLoad: () -> Unit,
-    groups: List<String>,
-    current: String,
-    onPick: (String) -> Unit
-) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Header("Источник")
-        GlassCard(Modifier.fillMaxWidth()) {
-            OutlinedTextField(
-                value = url,
-                onValueChange = onUrl,
-                label = { Text("Ссылка на расписание") },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White,
-                    focusedBorderColor = Color(0xCCFFFFFF),
-                    unfocusedBorderColor = Color(0x55FFFFFF),
-                    focusedLabelColor = Color(0xCCFFFFFF),
-                    unfocusedLabelColor = Color(0x99FFFFFF),
-                    cursorColor = Color.White
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                GlassButton(if (loading) "Загрузка…" else "Загрузить", accent = true) { if (!loading) onLoad() }
-            }
-            if (status.isNotEmpty()) {
-                Text(
-                    status, fontSize = 13.sp, color = Color.White.copy(alpha = 0.8f),
-                    modifier = Modifier.padding(top = 10.dp)
-                )
-            }
-        }
-        if (groups.isNotEmpty()) {
-            GlassCard(Modifier.fillMaxWidth()) {
-                Text("Ваша группа", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                groups.forEach { g ->
-                    val sel = g == current
-                    Row(
-                        Modifier
-                            .padding(top = 8.dp)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (sel) Color(0x33FFFFFF) else Color.Transparent)
-                            .clickable { onPick(g) }
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(if (sel) "✓" else "○", fontWeight = FontWeight.Bold)
-                        Text(g, Modifier.padding(start = 10.dp))
-                    }
-                }
-            }
-        }
-        GlassCard(Modifier.fillMaxWidth()) {
-            Text("Что можно вставить", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Text(
-                "• Ссылку на календарь .ics (в том числе webcal://)\n" +
-                    "• Ссылку на Google Таблицу: Файл → Поделиться → Опубликовать в интернете → скопировать ссылку",
-                Modifier.padding(top = 6.dp),
-                fontSize = 13.sp,
-                color = Color.White.copy(alpha = 0.75f)
-            )
-        }
-    }
-}
-
-// ---------------------------------------------------------------- Виджеты
-
-private class WInfo(val name: String, val size: String, val desc: String, val cls: Class<*>)
-
-@Composable
-private fun WidgetsTab(ctx: Context) {
-    val infos = listOf(
-        WInfo("Маленький", "2×2", "Следующий урок: предмет, время и кабинет", SmallWidget::class.java),
-        WInfo("Широкий", "4×2", "Следующий урок и три ближайших после него", WideWidget::class.java),
-        WInfo("Список", "4×3", "Все пары ближайшего дня", ListWidget::class.java)
-    )
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Header("Виджеты")
-        infos.forEach { w ->
-            GlassCard(Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("${w.name} · ${w.size}", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            w.desc, fontSize = 13.sp,
-                            color = Color.White.copy(alpha = 0.75f),
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                    GlassButton("Добавить", accent = true) { pinWidget(ctx, w.cls) }
-                }
-            }
-        }
-        Text(
-            "Цвет виджета зависит от предмета. Размер можно менять после установки на рабочий стол.",
-            fontSize = 12.sp, color = Color.White.copy(alpha = 0.6f)
-        )
     }
 }
