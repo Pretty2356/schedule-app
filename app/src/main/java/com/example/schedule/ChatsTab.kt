@@ -2,12 +2,17 @@ package com.example.schedule
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -20,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -29,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.URL
 import java.time.OffsetDateTime
 import java.time.ZoneId
 
@@ -172,7 +180,18 @@ private fun Bubble(m: Msg, mine: Boolean, onClick: () -> Unit) {
             if (!mine) {
                 Text(m.name, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = accent.a)
             }
-            Text(m.body, fontSize = 15.sp)
+            if (m.body.isNotBlank()) Text(m.body, fontSize = 15.sp)
+            if (m.mediaUrl.isNotBlank()) {
+                if (m.mediaType.startsWith("image/")) {
+                    RemoteChatImage(m.mediaUrl)
+                } else {
+                    Text(
+                        "▶ Видео · открыть",
+                        Modifier.clickable { onClick() }.padding(vertical = 8.dp),
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White
+                    )
+                }
+            }
             Text(
                 timeOf(m.createdAt), fontSize = 10.sp,
                 color = Color.White.copy(alpha = 0.6f),
@@ -189,6 +208,7 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     var msgs by remember(room) { mutableStateOf(listOf<Msg>()) }
     var text by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
+    var uploading by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     suspend fun pull() {
@@ -201,6 +221,26 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
                 Rooms.setSeen(ctx, room, msgs.last().id)
             }
         }.onFailure { err = it.message ?: "Ошибка сети" }
+    }
+
+    val mediaPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null && !uploading) {
+            scope.launch {
+                uploading = true
+                err = "Загружаю вложение…"
+                val uploaded = withContext(Dispatchers.IO) { Api.uploadChatMedia(ctx, room, uri) }
+                uploaded.onSuccess { (path, type) ->
+                    val body = if (type.startsWith("image/")) "Фото" else "Видео"
+                    val sent = withContext(Dispatchers.IO) { Api.sendMessage(ctx, room, me.name, body, path, type) }
+                    sent.onFailure { err = it.message ?: "Не удалось отправить вложение" }
+                    if (sent.isSuccess) err = ""
+                    pull()
+                }.onFailure { err = it.message ?: "Не удалось загрузить файл" }
+                uploading = false
+            }
+        }
     }
 
     fun send(body: String) {
@@ -250,8 +290,11 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
         ) {
             items(msgs.asReversed(), key = { it.id }) { m ->
                 Bubble(m, m.userId == me.id) {
-                    val link = Regex("https?://\\S+").find(m.body)
-                    if (link != null) openUrl(ctx, link.value)
+                    if (m.mediaUrl.isNotBlank()) openUrl(ctx, m.mediaUrl)
+                    else {
+                        val link = Regex("https?://\\S+").find(m.body)
+                        if (link != null) openUrl(ctx, link.value)
+                    }
                 }
             }
         }
@@ -268,14 +311,44 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
                 colors = fieldColors(),
                 maxLines = 4
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
+            GlassButton(if (uploading) "…" else "＋") {
+                if (!uploading) mediaPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                )
+            }
+            Spacer(Modifier.width(6.dp))
             GlassButton("➤", accent = true) {
                 val t = text.trim()
-                if (t.isNotEmpty()) {
+                if (t.isNotEmpty() && !uploading) {
                     text = ""
                     send(t)
                 }
             }
         }
     }
+}
+
+
+@Composable
+private fun RemoteChatImage(url: String) {
+    var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(url) {
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val connection = URL(url).openConnection()
+                connection.connectTimeout = 15000
+                connection.readTimeout = 20000
+                connection.getInputStream().use { BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+        }
+    }
+    bitmap?.let {
+        Image(
+            bitmap = it.asImageBitmap(),
+            contentDescription = "Фото в чате",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(12.dp))
+        )
+    } ?: Text("Загрузка фото…", fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
 }

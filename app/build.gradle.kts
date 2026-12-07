@@ -11,23 +11,32 @@ android {
     namespace = "com.example.schedule"
     compileSdk = 35
     defaultConfig {
+        fun buildConfigString(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        val supabaseUrl = System.getenv("SUPABASE_URL") ?: ""
+        val supabaseAnonKey = System.getenv("SUPABASE_ANON_KEY") ?: ""
+        buildConfigField("String", "SUPABASE_URL", buildConfigString(supabaseUrl))
+        buildConfigField("String", "SUPABASE_ANON_KEY", buildConfigString(supabaseAnonKey))
         applicationId = "com.example.schedule"
         minSdk = 26
         targetSdk = 35
         versionCode = verCode
         versionName = "1.$verCode"
     }
-    // Постоянный ключ подписи: благодаря ему новые версии ставятся поверх старой без удаления.
+    // Для Release ключ передаётся через GitHub Secrets, а не хранится в Git.
     signingConfigs {
-        create("fixed") {
-            storeFile = file("schedule.jks")
-            storePassword = "schedule2026"
-            keyAlias = "schedule"
-            keyPassword = "schedule2026"
+        create("release") {
+            storeFile = file(System.getenv("SIGNING_STORE_FILE") ?: "schedule.jks")
+            storePassword = System.getenv("SIGNING_STORE_PASSWORD") ?: ""
+            keyAlias = System.getenv("SIGNING_KEY_ALIAS") ?: "schedule"
+            keyPassword = System.getenv("SIGNING_KEY_PASSWORD") ?: ""
         }
     }
     buildTypes {
-        getByName("debug") { signingConfig = signingConfigs.getByName("fixed") }
+        getByName("debug")
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = false
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

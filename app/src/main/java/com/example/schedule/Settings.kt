@@ -68,8 +68,8 @@ object Settings {
         cardByAccent = s.getBoolean("cardByAccent", false)
         remind = s.getInt("remind", 10)
         chatNotify = s.getBoolean("chatNotify", true)
-        serverUrl = s.getString("serverUrl", "") ?: ""
-        serverKey = s.getString("serverKey", "") ?: ""
+        serverUrl = (s.getString("serverUrl", "") ?: "").ifBlank { BuildConfig.SUPABASE_URL }
+        serverKey = (s.getString("serverKey", "") ?: "").ifBlank { BuildConfig.SUPABASE_ANON_KEY }
         repo = s.getString("repo", "Pretty2356/schedule-app") ?: "Pretty2356/schedule-app"
         autoUpdate = s.getBoolean("autoUpdate", true)
         loaded = true

@@ -1,14 +1,16 @@
 package com.example.schedule
 
 import android.content.Context
+import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.UUID
 
 class User(val id: String, val email: String, val name: String)
-class Msg(val id: Long, val userId: String, val name: String, val body: String, val createdAt: String)
+class Msg(val id: Long, val userId: String, val name: String, val body: String, val createdAt: String, val mediaUrl: String = "", val mediaType: String = "")
 
 /** SQL, который нужно один раз выполнить в Supabase (SQL Editor). */
 val SETUP_SQL = """
@@ -26,6 +28,18 @@ drop policy if exists "read messages" on public.messages;
 drop policy if exists "write messages" on public.messages;
 create policy "read messages" on public.messages for select to authenticated using (true);
 create policy "write messages" on public.messages for insert to authenticated with check (auth.uid() = user_id);
+alter table public.messages add column if not exists media_url text;
+alter table public.messages add column if not exists media_type text;
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('chat-media', 'chat-media', false, 52428800,
+  array['image/jpeg','image/png','image/webp','image/gif','video/mp4','video/webm','video/quicktime'])
+on conflict (id) do update set public = false, file_size_limit = 52428800, allowed_mime_types = excluded.allowed_mime_types;
+drop policy if exists "chat media upload own folder" on storage.objects;
+drop policy if exists "chat media read authenticated" on storage.objects;
+create policy "chat media upload own folder" on storage.objects for insert to authenticated
+with check (bucket_id = 'chat-media' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "chat media read authenticated" on storage.objects for select to authenticated
+using (bucket_id = 'chat-media');
 """.trimIndent()
 
 /** Вход, токены и данные профиля. */
@@ -174,16 +188,64 @@ object Api {
         val arr = JSONArray(text)
         val list = (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
-            Msg(o.getLong("id"), o.optString("user_id"), o.optString("name"), o.optString("body"), o.optString("created_at"))
+            val storedPath = o.optString("media_url")
+            val mediaType = o.optString("media_type")
+            val signed = if (storedPath.isNotBlank()) signedMediaUrl(c, storedPath) else ""
+            Msg(o.getLong("id"), o.optString("user_id"), o.optString("name"), o.optString("body"), o.optString("created_at"), signed, mediaType)
         }
         if (afterId <= 0L) list.reversed() else list
     }
 
-    fun sendMessage(c: Context, room: String, name: String, body: String): Result<Boolean> = runCatching {
-        val json = JSONObject().put("room", room).put("name", name).put("body", body).toString()
+    fun sendMessage(c: Context, room: String, name: String, body: String, mediaPath: String = "", mediaType: String = ""): Result<Boolean> = runCatching {
+        val json = JSONObject().put("room", room).put("name", name).put("body", body)
+            .put("media_url", if (mediaPath.isBlank()) JSONObject.NULL else mediaPath)
+            .put("media_type", if (mediaType.isBlank()) JSONObject.NULL else mediaType).toString()
         val (code, text) = call("POST", "/rest/v1/messages", json, token(c), "return=minimal")
         if (code !in 200..299) throw Exception(errorText(code, text))
         true
+    }
+
+    /** Загружает выбранный файл в закрытый bucket chat-media и возвращает путь объекта. */
+    fun uploadChatMedia(c: Context, room: String, uri: Uri): Result<Pair<String, String>> = runCatching {
+        val mime = c.contentResolver.getType(uri) ?: throw Exception("Не удалось определить тип файла")
+        val allowed = setOf("image/jpeg", "image/png", "image/webp", "image/gif", "video/mp4", "video/webm", "video/quicktime")
+        if (mime !in allowed) throw Exception("Этот формат не поддерживается: $mime")
+        val bytes = c.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw Exception("Не удалось прочитать файл")
+        if (bytes.size > 50 * 1024 * 1024) throw Exception("Файл больше 50 МБ")
+        val uid = Session.user(c)?.id ?: throw Exception("Сначала войдите в аккаунт")
+        val safeRoom = room.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)
+        val ext = when (mime) {
+            "image/jpeg" -> "jpg"; "image/png" -> "png"; "image/webp" -> "webp"; "image/gif" -> "gif"
+            "video/mp4" -> "mp4"; "video/webm" -> "webm"; else -> "mov"
+        }
+        val path = "$uid/$safeRoom/${UUID.randomUUID()}.$ext"
+        val conn = URL(base() + "/storage/v1/object/chat-media/" + path.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }).openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.connectTimeout = 20000
+        conn.readTimeout = 60000
+        conn.doOutput = true
+        conn.setRequestProperty("apikey", Settings.serverKey.trim())
+        conn.setRequestProperty("Authorization", "Bearer ${token(c)}")
+        conn.setRequestProperty("Content-Type", mime)
+        conn.setRequestProperty("x-upsert", "false")
+        conn.outputStream.use { it.write(bytes) }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val error = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            throw Exception(errorText(code, error))
+        }
+        path to mime
+    }
+
+    private fun signedMediaUrl(c: Context, path: String): String {
+        val encoded = path.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+        val body = JSONObject().put("expiresIn", 3600).toString()
+        val (code, text) = call("POST", "/storage/v1/object/sign/chat-media/$encoded", body, token(c))
+        if (code !in 200..299) throw Exception(errorText(code, text))
+        val signed = JSONObject(text).optString("signedURL")
+        if (signed.isBlank()) throw Exception("Supabase не вернул ссылку на вложение")
+        if (signed.startsWith("http")) signed else base() + "/storage/v1" + if (signed.startsWith("/")) signed else "/$signed"
     }
 }
 

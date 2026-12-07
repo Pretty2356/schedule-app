@@ -345,55 +345,22 @@ private fun NotificationsPage(ctx: Context) {
 
 @Composable
 private fun ServerPage(ctx: Context) {
-    var url by remember { mutableStateOf(Settings.serverUrl) }
-    var key by remember { mutableStateOf(Settings.serverKey) }
-    var msg by remember { mutableStateOf("") }
-
     GlassCard(Modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = url,
-            onValueChange = { url = it },
-            label = { Text("Project URL (https://xxxx.supabase.co)") },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = fieldColors(),
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = key,
-            onValueChange = { key = it },
-            label = { Text("Publishable / anon key") },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = fieldColors(),
-            modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
-        )
-        Box(Modifier.padding(top = 12.dp)) {
-            GlassButton("Сохранить", accent = true) {
-                Settings.setServer(url.trim(), key.trim())
-                Notify.scheduleChat(ctx)
-                msg = "Сохранено"
-            }
-        }
-        if (msg.isNotEmpty()) Text(msg, Modifier.padding(top = 8.dp), fontSize = 13.sp, color = Color.White.copy(alpha = 0.8f))
-    }
-
-    GlassCard(Modifier.fillMaxWidth()) {
-        Text("Как подключить (один раз)", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Text("Подключение к Supabase", fontSize = 17.sp, fontWeight = FontWeight.Bold)
         Text(
-            "1. На supabase.com создайте бесплатный проект.\n" +
-                "2. Нажмите «Скопировать SQL» ниже, откройте SQL Editor в Supabase, вставьте и нажмите Run.\n" +
-                "3. Authentication → Sign In / Providers → Email: отключите «Confirm email».\n" +
-                "4. Project Settings → API: скопируйте Project URL и publishable (anon) key в поля выше.",
-            Modifier.padding(top = 8.dp), fontSize = 13.sp, color = Color.White.copy(alpha = 0.8f)
+            "Адрес проекта и публичный ключ подключаются автоматически при установке приложения. " +
+                "Вводить или менять их вручную не требуется.",
+            Modifier.padding(top = 8.dp),
+            fontSize = 13.sp,
+            color = Color.White.copy(alpha = 0.8f)
         )
-        Box(Modifier.padding(top = 12.dp)) {
-            GlassButton("Скопировать SQL") {
-                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("sql", SETUP_SQL))
-                msg = "SQL скопирован"
-            }
-        }
+        Text(
+            if (Api.configured()) "Статус: настройки подключения загружены."
+            else "Статус: настройки подключения не найдены. Проверьте конфигурацию сборки.",
+            Modifier.padding(top = 12.dp),
+            fontSize = 13.sp,
+            color = Color.White.copy(alpha = 0.9f)
+        )
     }
 }
 

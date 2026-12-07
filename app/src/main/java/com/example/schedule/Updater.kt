@@ -10,10 +10,11 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /** Обновление приложения из GitHub Releases (репозиторий должен быть публичным). */
 object Updater {
-    class Info(val build: Int, val tag: String, val url: String, val notes: String)
+    class Info(val build: Int, val tag: String, val url: String, val checksumUrl: String, val notes: String)
 
     /** null в успешном результате — установлена последняя версия. */
     fun check(): Result<Info?> = runCatching {
@@ -31,17 +32,18 @@ object Updater {
         val build = tag.substringAfterLast('-').toIntOrNull() ?: throw Exception("Неизвестный формат версии: $tag")
         val assets = j.optJSONArray("assets")
         var url = ""
+        var checksumUrl = ""
         if (assets != null) {
             for (i in 0 until assets.length()) {
                 val a = assets.getJSONObject(i)
-                if (a.optString("name").endsWith(".apk")) {
-                    url = a.optString("browser_download_url")
-                    break
+                when (a.optString("name")) {
+                    "schedule.apk" -> url = a.optString("browser_download_url")
+                    "schedule.apk.sha256" -> checksumUrl = a.optString("browser_download_url")
                 }
             }
         }
-        if (url.isBlank()) throw Exception("В релизе нет файла .apk")
-        if (build > BuildConfig.VERSION_CODE) Info(build, tag, url, j.optString("body")) else null
+        if (url.isBlank()) throw Exception("В релизе нет файла schedule.apk")
+        if (build > BuildConfig.VERSION_CODE) Info(build, tag, url, checksumUrl, j.optString("body")) else null
     }
 
     fun download(c: Context, info: Info, onProgress: (Int) -> Unit): Result<File> = runCatching {
@@ -66,6 +68,25 @@ object Updater {
                     if (total > 0) onProgress((done * 100 / total).toInt())
                 }
             }
+        }
+        if (info.checksumUrl.isBlank()) throw Exception("В релизе нет SHA-256 контрольной суммы. Установка отменена для безопасности.")
+        val sumConn = URL(info.checksumUrl).openConnection() as HttpURLConnection
+        sumConn.connectTimeout = 15000
+        sumConn.readTimeout = 20000
+        val expected = sumConn.inputStream.bufferedReader().use { it.readText().trim().substringBefore(' ').lowercase() }
+        val digest = MessageDigest.getInstance("SHA-256")
+        out.inputStream().use { input ->
+            val buf = ByteArray(32 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        if (expected.length != 64 || actual != expected) {
+            out.delete()
+            throw Exception("Контрольная сумма APK не совпала. Установка отменена.")
         }
         out
     }
