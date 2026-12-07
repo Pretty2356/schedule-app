@@ -245,7 +245,7 @@ object Api {
         if (code !in 200..299) throw Exception(errorText(code, text))
         val signed = JSONObject(text).optString("signedURL")
         if (signed.isBlank()) throw Exception("Supabase не вернул ссылку на вложение")
-        if (signed.startsWith("http")) signed else base() + "/storage/v1" + if (signed.startsWith("/")) signed else "/$signed"
+        return if (signed.startsWith("http")) signed else base() + "/storage/v1" + if (signed.startsWith("/")) signed else "/$signed"
     }
 }
 
