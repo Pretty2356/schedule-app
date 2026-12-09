@@ -10,7 +10,17 @@ import java.net.URLEncoder
 import java.util.UUID
 
 class User(val id: String, val email: String, val name: String)
-class Msg(val id: Long, val userId: String, val name: String, val body: String, val createdAt: String, val mediaUrl: String = "", val mediaType: String = "")
+data class Msg(
+    val id: Long,
+    val userId: String,
+    val name: String,
+    val body: String,
+    val createdAt: String,
+    val mediaUrl: String = "",
+    val mediaType: String = "",
+    val replyToId: Long? = null,
+    val replyToBody: String = ""
+)
 
 /** SQL, который нужно один раз выполнить в Supabase (SQL Editor). */
 val SETUP_SQL = """
@@ -193,19 +203,52 @@ object Api {
             val signed = if (storedPath.isNotBlank()) {
     runCatching { signedMediaUrl(c, storedPath) }.getOrDefault("")
 } else ""
-            Msg(o.getLong("id"), o.optString("user_id"), o.optString("name"), o.optString("body"), o.optString("created_at"), signed, mediaType)
+            Msg(
+    o.getLong("id"),
+    o.optString("user_idd"),
+    o.optString("name"),
+    o.optString("body"),
+    o.optString("created_at"),
+    signed,
+    mediaType,
+    if (o.isNull("reply_to_id")) null else o.optLong("reply_to_id"),
+    o.optString("reply_to_body")
+)
         }
         if (afterId <= 0L) list.reversed() else list
     }
 
-    fun sendMessage(c: Context, room: String, name: String, body: String, mediaPath: String = "", mediaType: String = ""): Result<Boolean> = runCatching {
-        val json = JSONObject().put("room", room).put("name", name).put("body", body)
-            .put("media_url", if (mediaPath.isBlank()) JSONObject.NULL else mediaPath)
-            .put("media_type", if (mediaType.isBlank()) JSONObject.NULL else mediaType).toString()
-        val (code, text) = call("POST", "/rest/v1/messages", json, token(c), "return=minimal")
-        if (code !in 200..299) throw Exception(errorText(code, text))
-        true
-    }
+    fun sendMessage(
+    c: Context,
+    room: String,
+    name: String,
+    body: String,
+    mediaPath: String = "",
+    mediaType: String = "",
+    replyToId: Long? = null,
+    replyToBody: String = ""
+): Result<Boolean> = runCatching {
+    val json = JSONObject()
+        .put("room", room)
+        .put("name", name)
+        .put("body", body)
+        .put("media_url", if (mediaPath.isBlank()) JSONObject.NULL else mediaPath)
+        .put("media_type", if (mediaType.isBlank()) JSONObject.NULL else mediaType)
+        .put("reply_to_id", replyToId ?: JSONObject.NULL)
+        .put("reply_to_body", if (replyToBody.isBlank()) JSONObject.NULL else replyToBody)
+        .toString()
+
+    val (code, text) = call(
+        "POST",
+        "/rest/v1/messages",
+        json,
+        token(c),
+        "return=minimal"
+    )
+
+    if (code !in 200..299) throw Exception(errorText(code, text))
+    true
+}
 
   fun editMessage(
     c: Context,
