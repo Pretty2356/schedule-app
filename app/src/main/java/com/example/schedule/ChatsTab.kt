@@ -270,15 +270,13 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
         scope.launch {
             val r = withContext(Dispatchers.IO) {
     Api.sendMessage(
-    ctx,
-    room,
-    me.name,
-    body,
-    path,
-    type,
-    replyToId = replyingMessage?.id,
-    replyToBody = replyingMessage?.body ?: ""
-)
+        ctx,
+        room,
+        me.name,
+        body,
+        replyToId = replyingMessage?.id,
+        replyToBody = replyingMessage?.body ?: ""
+    )
 }
             r.onFailure { err = it.message ?: "Не отправлено" }
             r.onSuccess {
