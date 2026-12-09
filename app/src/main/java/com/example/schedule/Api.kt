@@ -207,6 +207,46 @@ object Api {
         true
     }
 
+  fun editMessage(
+    c: Context,
+    id: Long,
+    room: String,
+    userId: String,
+    body: String
+): Boolean {
+    if (body.isBlank() || body.length > 2000) return false
+
+    val encodedRoom = java.net.URLEncoder.encode(room, "UTF-8")
+    val json = JSONObject().put("body", body).toString()
+
+    val (code, _) = call(
+        method = "PATCH",
+        path = "/rest/v1/messages?id=eq.$id&room=eq.$encodedRoom&user_id=eq.$userId",
+        body = json,
+        token = token(c),
+        prefer = "return=minimal"
+    )
+
+    return code in 200..299
+}
+
+fun deleteMessage(
+    c: Context,
+    id: Long,
+    room: String,
+    userId: String
+): Boolean {
+    val encodedRoom = java.net.URLEncoder.encode(room, "UTF-8")
+
+    val (code, _) = call(
+        method = "DELETE",
+        path = "/rest/v1/messages?id=eq.$id&room=eq.$encodedRoom&user_id=eq.$userId",
+        token = token(c),
+        prefer = "return=minimal"
+    )
+
+    return code in 200..299
+}
     /** Загружает выбранный файл в закрытый bucket chat-media и возвращает путь объекта. */
     fun uploadChatMedia(c: Context, room: String, uri: Uri): Result<Pair<String, String>> = runCatching {
         val mime = c.contentResolver.getType(uri) ?: throw Exception("Не удалось определить тип файла")
