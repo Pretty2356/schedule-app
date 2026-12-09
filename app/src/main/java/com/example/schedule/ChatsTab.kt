@@ -159,7 +159,8 @@ private fun Bubble(
     m: Msg,
     mine: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onReply: () -> Unit
 ) {
     val accent = Settings.accentPair()
     val shape = RoundedCornerShape(
@@ -199,6 +200,9 @@ private fun Bubble(
                     )
                 }
             }
+           TextButton(onClick = onReply) {
+    Text("Ответить", fontSize = 12.sp)
+}
             Text(
                 timeOf(m.createdAt), fontSize = 10.sp,
                 color = Color.White.copy(alpha = 0.6f),
@@ -217,6 +221,7 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     var err by remember { mutableStateOf("") }
     var uploading by remember { mutableStateOf(false) }
     var selectedMessage by remember { mutableStateOf<Msg?>(null) }
+    var replyingMessage by remember { mutableStateOf<Msg?>(null) }
     var editingMessage by remember { mutableStateOf<Msg?>(null) }
     var editText by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf<Msg?>(null) }
@@ -250,6 +255,9 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
                     val body = if (type.startsWith("image/")) "Фото" else "Видео"
                     val sent = withContext(Dispatchers.IO) { Api.sendMessage(ctx, room, me.name, body, path, type) }
                     sent.onFailure { err = it.message ?: "Не удалось отправить вложение" }
+                    sent.onSuccess {
+    replyingMessage = null
+}
                     if (sent.isSuccess) err = ""
                     pull(true)
                 }.onFailure { err = it.message ?: "Не удалось загрузить файл" }
@@ -260,8 +268,22 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
 
     fun send(body: String) {
         scope.launch {
-            val r = withContext(Dispatchers.IO) { Api.sendMessage(ctx, room, me.name, body) }
+            val r = withContext(Dispatchers.IO) {
+    Api.sendMessage(
+    ctx,
+    room,
+    me.name,
+    body,
+    path,
+    type,
+    replyToId = replyingMessage?.id,
+    replyToBody = replyingMessage?.body ?: ""
+)
+}
             r.onFailure { err = it.message ?: "Не отправлено" }
+            r.onSuccess {
+    replyingMessage = null
+}
             pull(true)
         }
     }
@@ -388,20 +410,37 @@ if (result) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(msgs.asReversed(), key = { it.id }) { m ->
-                Bubble(
-                    m = m,
-                    mine = m.userId == me.id,
-                    onClick = {
-                        if (m.mediaUrl.isNotBlank()) openUrl(ctx, m.mediaUrl)
-                        else {
-                            val link = Regex("https?://\\S+").find(m.body)
-                            if (link != null) openUrl(ctx, link.value)
-                        }
-                    },
-                    onLongClick = { selectedMessage = m }
-                )
+Bubble(
+    m = m,
+    mine = m.userId == me.id,
+    onClick = {
+        if (m.mediaUrl.isNotBlank()) openUrl(ctx, m.mediaUrl)
+        else {
+            val link = Regex("https?://\\S+").find(m.body)
+            if (link != null) openUrl(ctx, link.value)
+        }
+    },
+    onLongClick = { selectedMessage = m },
+    onReply = { replyingMessage = m }
+)
             }
         }
+        if (replyingMessage != null) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            "Ответ: ${replyingMessage!!.name} — ${replyingMessage!!.body}",
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            fontSize = 13.sp
+        )
+        TextButton(onClick = { replyingMessage = null }) {
+            Text("Отмена")
+        }
+    }
+}
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = text,
