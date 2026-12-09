@@ -321,12 +321,15 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
                     scope.launch {
                         working = true
                         val result = withContext(Dispatchers.IO) {
-                            Api.editMessage(ctx, message.id, room, editText)
-                        }
-                        result.onSuccess {
-                            editingMessage = null
-                            pull(true)
-                        }.onFailure { err = it.message ?: "Не удалось изменить сообщение" }
+    Api.editMessage(ctx, message.id, room, me.id, editText.trim())
+}
+if (result) {
+    editingMessage = null
+    err = ""
+    pull(true)
+} else {
+    err = "Не удалось изменить сообщение"
+}
                         working = false
                     }
                 }) { Text(if (working) "Сохранение…" else "Сохранить") }
@@ -347,12 +350,15 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
                     scope.launch {
                         working = true
                         val result = withContext(Dispatchers.IO) {
-                            Api.deleteMessage(ctx, message.id, room)
-                        }
-                        result.onSuccess {
-                            confirmDelete = null
-                            pull(true)
-                        }.onFailure { err = it.message ?: "Не удалось удалить сообщение" }
+    Api.deleteMessage(ctx, message.id, room, me.id)
+}
+if (result) {
+    confirmDelete = null
+    err = ""
+    pull(true)
+} else {
+    err = "Не удалось удалить сообщение"
+}
                         working = false
                     }
                 }) { Text(if (working) "Удаление…" else "Удалить") }
