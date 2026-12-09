@@ -190,7 +190,9 @@ object Api {
             val o = arr.getJSONObject(it)
             val storedPath = o.optString("media_url")
             val mediaType = o.optString("media_type")
-            val signed = if (storedPath.isNotBlank()) signedMediaUrl(c, storedPath) else ""
+            val signed = if (storedPath.isNotBlank()) {
+    runCatching { signedMediaUrl(c, storedPath) }.getOrDefault("")
+} else ""
             Msg(o.getLong("id"), o.optString("user_id"), o.optString("name"), o.optString("body"), o.optString("created_at"), signed, mediaType)
         }
         if (afterId <= 0L) list.reversed() else list
