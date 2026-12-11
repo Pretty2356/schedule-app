@@ -158,9 +158,12 @@ private fun timeOf(iso: String): String = runCatching {
 private fun Bubble(
     m: Msg,
     mine: Boolean,
+    reactions: List<Reaction>,
+    myUserId: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onReply: () -> Unit
+    onReply: () -> Unit,
+    onToggleReaction: (String) -> Unit
 ) {
     val accent = Settings.accentPair()
     val shape = RoundedCornerShape(
@@ -168,70 +171,99 @@ private fun Bubble(
         bottomEnd = if (mine) 6.dp else 20.dp,
         bottomStart = if (mine) 20.dp else 6.dp
     )
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
-    ) {
-        Column(
-            Modifier
-                .widthIn(max = 290.dp)
-                .clip(shape)
-                .background(
-                    if (mine) Brush.linearGradient(listOf(accent.a.copy(alpha = 0.85f), accent.b.copy(alpha = 0.65f)))
-                    else Brush.linearGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.08f)))
-                )
-                .border(1.dp, Color.White.copy(alpha = 0.25f), shape)
-                .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = { if (mine) onLongClick() }
-                )
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
         ) {
-            if (!mine) Text(m.name, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = accent.a)
-            if (m.replyToId != null && m.replyToBody.isNotBlank()) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 4.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.Black.copy(alpha = 0.22f))
-                        .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        "↩ ${if (mine) "Вы" else m.name}",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = accent.a
+            Column(
+                Modifier
+                    .widthIn(max = 290.dp)
+                    .clip(shape)
+                    .background(
+                        if (mine) Brush.linearGradient(listOf(accent.a.copy(alpha = 0.85f), accent.b.copy(alpha = 0.65f)))
+                        else Brush.linearGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.08f)))
                     )
+                    .border(1.dp, Color.White.copy(alpha = 0.25f), shape)
+                    .combinedClickable(
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                if (!mine) Text(m.name, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = accent.a)
+                if (m.replyToId != null && m.replyToBody.isNotBlank()) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.22f))
+                            .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            "↩ ${if (mine) "Вы" else m.name}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = accent.a
+                        )
+                        Text(
+                            m.replyToBody,
+                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.8f),
+                            maxLines = 2
+                        )
+                    }
+                }
+                if (m.body.isNotBlank()) Text(m.body, fontSize = 15.sp)
+                if (m.mediaUrl.isNotBlank()) {
+                    if (m.mediaType.startsWith("image/")) {
+                        RemoteChatImage(m.mediaUrl)
+                    } else {
+                        Text(
+                            "▶ Видео · открыть",
+                            Modifier.padding(vertical = 8.dp),
+                            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White
+                        )
+                    }
+                }
+                TextButton(onClick = onReply) {
+                    Text("Ответить", fontSize = 12.sp)
+                }
+                Text(
+                    timeOf(m.createdAt), fontSize = 10.sp,
+                    color = Color.White.copy(alpha = 0.6f),
+                    modifier = Modifier.align(Alignment.End)
+                )
+            }
+        }
+        if (reactions.isNotEmpty()) {
+            Row(
+                Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                reactions.groupBy { it.emoji }.forEach { (emoji, list) ->
+                    val mineReaction = list.any { it.userId == myUserId }
                     Text(
-                        m.replyToBody,
-                        fontSize = 12.sp,
-                        color = Color.White.copy(alpha = 0.8f),
-                        maxLines = 2
+                        "$emoji ${list.size}",
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (mineReaction) accent.a.copy(alpha = 0.35f)
+                                else Color.White.copy(alpha = 0.15f)
+                            )
+                            .border(
+                                1.dp,
+                                if (mineReaction) accent.a.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.25f),
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable { onToggleReaction(emoji) }
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
             }
-            if (m.body.isNotBlank()) Text(m.body, fontSize = 15.sp)
-            if (m.mediaUrl.isNotBlank()) {
-                if (m.mediaType.startsWith("image/")) {
-                    RemoteChatImage(m.mediaUrl)
-                } else {
-                    Text(
-                        "▶ Видео · открыть",
-                        Modifier.padding(vertical = 8.dp),
-                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White
-                    )
-                }
-            }
-            TextButton(onClick = onReply) {
-                Text("Ответить", fontSize = 12.sp)
-            }
-            Text(
-                timeOf(m.createdAt), fontSize = 10.sp,
-                color = Color.White.copy(alpha = 0.6f),
-                modifier = Modifier.align(Alignment.End)
-            )
         }
     }
 }
@@ -249,6 +281,7 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     var editingMessage by remember { mutableStateOf<Msg?>(null) }
     var editText by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf<Msg?>(null) }
+    var reactions by remember { mutableStateOf(mapOf<Long, List<Reaction>>()) }
     var working by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
@@ -264,7 +297,20 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
                 msgs = (msgs + list).distinctBy { it.id }.sortedBy { it.id }
                 Rooms.setSeen(ctx, room, msgs.maxOf { it.id })
             }
+            val ids = msgs.map { it.id }
+            val idsKey = ids.joinToString(",")
+            withContext(Dispatchers.IO) { Reactions.fetch(ctx, ids) }.onSuccess { list2 ->
+                if (idsKey == msgs.joinToString(",") { it.id }) reactions = list2.groupBy { it.messageId }
+            }.onFailure { }
         }.onFailure { err = it.message ?: "Ошибка сети" }
+    }
+
+    fun toggleReaction(m: Msg, emoji: String) {
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { Reactions.toggle(ctx, m.id, emoji) }
+            r.onFailure { err = it.message ?: "Не удалось поставить реакцию" }
+            r.onSuccess { pull(false) }
+        }
     }
 
     val mediaPicker = rememberLauncherForActivityResult(
@@ -323,19 +369,40 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     }
 
     selectedMessage?.let { message ->
+        val own = message.userId == me.id
         AlertDialog(
             onDismissRequest = { selectedMessage = null },
-            title = { Text("Моё сообщение") },
-            text = { Text("Что хотите сделать с сообщением?") },
+            title = { Text(if (own) "Моё сообщение" else "Сообщение ${message.name}") },
+            text = {
+                Column {
+                    Text("Что хотите сделать с сообщением?")
+                    Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("👍", "❤️", "😂", "🔥", "😢", "😡").forEach { e ->
+                            Text(
+                                e,
+                                fontSize = 24.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        selectedMessage = null
+                                        toggleReaction(message, e)
+                                    }
+                                    .padding(6.dp)
+                            )
+                        }
+                    }
+                }
+            },
             confirmButton = {
-                TextButton(onClick = {
+                if (own) TextButton(onClick = {
                     editText = message.body
                     editingMessage = message
                     selectedMessage = null
                 }) { Text("Редактировать") }
+                else TextButton(onClick = { selectedMessage = null }) { Text("Закрыть") }
             },
             dismissButton = {
-                Row {
+                if (own) Row {
                     TextButton(onClick = {
                         confirmDelete = message
                         selectedMessage = null
@@ -432,19 +499,22 @@ if (result) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(msgs.asReversed(), key = { it.id }) { m ->
-Bubble(
-    m = m,
-    mine = m.userId == me.id,
-    onClick = {
-        if (m.mediaUrl.isNotBlank()) openUrl(ctx, m.mediaUrl)
-        else {
-            val link = Regex("https?://\\S+").find(m.body)
-            if (link != null) openUrl(ctx, link.value)
-        }
-    },
-    onLongClick = { selectedMessage = m },
-    onReply = { replyingMessage = m }
-)
+                Bubble(
+                    m = m,
+                    mine = m.userId == me.id,
+                    reactions = reactions[m.id].orEmpty(),
+                    myUserId = me.id,
+                    onClick = {
+                        if (m.mediaUrl.isNotBlank()) openUrl(ctx, m.mediaUrl)
+                        else {
+                            val link = Regex("https?://\\S+").find(m.body)
+                            if (link != null) openUrl(ctx, link.value)
+                        }
+                    },
+                    onLongClick = { selectedMessage = m },
+                    onReply = { replyingMessage = m },
+                    onToggleReaction = { emoji -> toggleReaction(m, emoji) }
+                )
             }
         }
         if (replyingMessage != null) {

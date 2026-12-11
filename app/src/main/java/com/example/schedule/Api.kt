@@ -58,6 +58,24 @@ create policy "chat media upload own folder" on storage.objects for insert to au
 with check (bucket_id = 'chat-media' and (storage.foldername(name))[1] = auth.uid()::text);
 create policy "chat media read authenticated" on storage.objects for select to authenticated
 using (bucket_id = 'chat-media');
+create table if not exists public.message_reactions (
+  id bigint generated always as identity primary key,
+  message_id bigint not null references public.messages(id) on delete cascade,
+  user_id uuid not null default auth.uid(),
+  emoji text not null,
+  created_at timestamptz not null default now(),
+  unique (message_id, user_id, emoji)
+);
+create index if not exists message_reactions_message_idx on public.message_reactions (message_id);
+alter table public.message_reactions enable row level security;
+drop policy if exists "read reactions" on public.message_reactions;
+drop policy if exists "add reaction" on public.message_reactions;
+drop policy if exists "remove own reaction" on public.message_reactions;
+create policy "read reactions" on public.message_reactions for select to authenticated using (true);
+create policy "add reaction" on public.message_reactions for insert to authenticated
+with check (auth.uid() = user_id);
+create policy "remove own reaction" on public.message_reactions for delete to authenticated
+using (auth.uid() = user_id);
 """.trimIndent()
 
 /** Вход, токены и данные профиля. */
@@ -339,6 +357,76 @@ fun deleteMessage(
         val signed = JSONObject(text).optString("signedURL")
         if (signed.isBlank()) throw Exception("Supabase не вернул ссылку на вложение")
         return if (signed.startsWith("http")) signed else base() + "/storage/v1" + if (signed.startsWith("/")) signed else "/$signed"
+    }
+}
+
+/** Эмодзи-реакции: у каждого пользователя максимум одна реакция на сообщение. */
+data class Reaction(
+    val messageId: Long,
+    val emoji: String,
+    val userId: String
+)
+
+object Reactions {
+    /** Все реакции комнаты: сообщения выбранных id. Вызывать не из главного потока. */
+    fun fetch(c: Context, ids: List<Long>): Result<List<Reaction>> = runCatching {
+        if (ids.isEmpty()) return@runCatching emptyList()
+        val inList = ids.joinToString(",") { it.toString() }
+        val path = "/rest/v1/message_reactions?message_id=in.($inList)&select=message_id,emoji,user_id&order=id.asc&limit=2000"
+        val (code, text) = call("GET", path, null, token(c))
+        if (code !in 200..299) throw Exception(errorText(code, text))
+        val arr = JSONArray(text)
+        (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            Reaction(o.getLong("message_id"), o.getString("emoji"), o.getString("user_id"))
+        }
+    }
+
+    /** Ставит реакцию; если она уже стоит — снимает. true = реакция теперь стоит. */
+    fun toggle(c: Context, messageId: Long, emoji: String): Result<Boolean> = runCatching {
+        val uid = Session.user(c)?.id ?: throw Exception("Нужно войти в аккаунт")
+        val enc = URLEncoder.encode(emoji, "UTF-8").replace("+", "%20")
+        val get = call(
+            "GET",
+            "/rest/v1/message_reactions?message_id=eq.$messageId&emoji=eq.$enc&user_id=eq.$uid&select=id&limit=1",
+            null,
+            token(c)
+        )
+        if (get.first !in 200..299) throw Exception(errorText(get.first, get.second))
+        val exists = JSONArray(get.second).length() > 0
+        if (exists) {
+            val del = call(
+                "DELETE",
+                "/rest/v1/message_reactions?message_id=eq.$messageId&emoji=eq.$enc&user_id=eq.$uid",
+                null,
+                token(c),
+                "return=minimal"
+            )
+            if (del.first !in 200..299) throw Exception(errorText(del.first, del.second))
+            false
+        } else {
+            // снимаем другие свои реакции на этом сообщении: одна реакция на пользователя
+            call(
+                "DELETE",
+                "/rest/v1/message_reactions?message_id=eq.$messageId&user_id=eq.$uid",
+                null,
+                token(c),
+                "return=minimal"
+            )
+            val ins = call(
+                "POST",
+                "/rest/v1/message_reactions",
+                JSONObject()
+                    .put("message_id", messageId)
+                    .put("user_id", uid)
+                    .put("emoji", emoji)
+                    .toString(),
+                token(c),
+                "return=minimal"
+            )
+            if (ins.first !in 200..299) throw Exception(errorText(ins.first, ins.second))
+            true
+        }
     }
 }
 
