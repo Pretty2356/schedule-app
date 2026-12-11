@@ -41,6 +41,8 @@ create policy "read messages" on public.messages for select to authenticated usi
 create policy "write messages" on public.messages for insert to authenticated with check (auth.uid() = user_id);
 alter table public.messages add column if not exists media_url text;
 alter table public.messages add column if not exists media_type text;
+alter table public.messages add column if not exists reply_to_id bigint;
+alter table public.messages add column if not exists reply_to_body text;
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('chat-media', 'chat-media', false, 52428800,
   array['image/jpeg','image/png','image/webp','image/gif','video/mp4','video/webm','video/quicktime'])
@@ -145,43 +147,41 @@ object Api {
     }
 
     /** true — вход выполнен сразу; false — нужно подтвердить почту. */
-    fun signUp(c: Context, email: String, pass: String, name: String): Result<Boolean> =
-        runCatching {
-            val body = JSONObject()
-                .put("email", email.trim())
-                .put("password", pass)
-                .put("data", JSONObject().put("name", name.trim()))
-                .toString()
-            val (code, text) = call("POST", "/auth/v1/signup", body)
-            if (code !in 200..299) throw Exception(errorText(code, text))
-            val j = JSONObject(text)
-            if (j.has("access_token")) {
-                Session.saveAuth(c, j)
-                true
-            } else {
-                false
-            }
-        }
-
-    fun signIn(c: Context, email: String, pass: String): Result<Boolean> =
-        runCatching {
-            val body = JSONObject().put("email", email.trim()).put("password", pass).toString()
-            val (code, text) = call("POST", "/auth/v1/token?grant_type=password", body)
-            if (code !in 200..299) throw Exception(errorText(code, text))
-            Session.saveAuth(c, JSONObject(text))
+    fun signUp(c: Context, email: String, pass: String, name: String): Result<Boolean> = runCatching {
+        val body = JSONObject()
+            .put("email", email.trim())
+            .put("password", pass)
+            .put("data", JSONObject().put("name", name.trim()))
+            .toString()
+        val (code, text) = call("POST", "/auth/v1/signup", body)
+        if (code !in 200..299) throw Exception(errorText(code, text))
+        val j = JSONObject(text)
+        if (j.has("access_token")) {
+            Session.saveAuth(c, j)
             true
+        } else {
+            false
         }
+    }
+
+    fun signIn(c: Context, email: String, pass: String): Result<Boolean> = runCatching {
+        val body = JSONObject().put("email", email.trim()).put("password", pass).toString()
+        val (code, text) = call("POST", "/auth/v1/token?grant_type=password", body)
+        if (code !in 200..299) throw Exception(errorText(code, text))
+        Session.saveAuth(c, JSONObject(text))
+        true
+    }
 
     private fun token(c: Context): String {
         val access = Session.access(c)
         val now = System.currentTimeMillis() / 1000
         if (access.isNotEmpty() && now < Session.expires(c) - 60) return access
-        val refresh = Session.refresh(c)
-        if (refresh.isEmpty()) throw Exception("Нужно войти заново")
+        val r = Session.refresh(c)
+        if (r.isEmpty()) throw Exception("Нужно войти заново")
         val (code, text) = call(
             "POST",
             "/auth/v1/token?grant_type=refresh_token",
-            JSONObject().put("refresh_token", refresh).toString()
+            JSONObject().put("refresh_token", r).toString()
         )
         if (code !in 200..299) throw Exception("Сессия истекла, войдите заново")
         Session.saveAuth(c, JSONObject(text))
@@ -197,47 +197,40 @@ object Api {
     }
 
     /** afterId <= 0: последние 50 сообщений; иначе — только новее afterId. */
-    fun fetchMessages(c: Context, room: String, afterId: Long): Result<List<Msg>> =
-        runCatching {
-            val enc = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
-            val path = if (afterId <= 0L) {
-                "/rest/v1/messages?room=eq.$enc&order=id.desc&limit=50"
-            } else {
-                "/rest/v1/messages?room=eq.$enc&id=gt.$afterId&order=id.asc&limit=100"
-            }
-            val (code, text) = call("GET", path, null, token(c))
-            if (code !in 200..299) throw Exception(errorText(code, text))
-            val arr = JSONArray(text)
-            val list = (0 until arr.length()).map { index ->
-                val o = arr.getJSONObject(index)
-                val storedPath = o.optString("media_url")
-                val mediaType = o.optString("media_type")
-                val signed = if (storedPath.isNotBlank()) {
-                    runCatching { signedMediaUrl(c, storedPath) }.getOrDefault("")
-                } else {
-                    ""
-                }
-
-                // Важно: основной столбец в SQL и в PATCH/DELETE называется user_id.
-                // user_idd оставлен как запасной вариант для старых таблиц.
-                val authorId = o.optString("user_id").ifBlank {
-                    o.optString("user_idd")
-                }
-
-                Msg(
-                    o.getLong("id"),
-                    authorId,
-                    o.optString("name"),
-                    o.optString("body"),
-                    o.optString("created_at"),
-                    signed,
-                    mediaType,
-                    if (o.isNull("reply_to_id")) null else o.optLong("reply_to_id"),
-                    o.optString("reply_to_body")
-                )
-            }
-            if (afterId <= 0L) list.reversed() else list
+    fun fetchMessages(c: Context, room: String, afterId: Long): Result<List<Msg>> = runCatching {
+        val enc = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
+        val path = if (afterId <= 0L) {
+            "/rest/v1/messages?room=eq.$enc&order=id.desc&limit=50"
+        } else {
+            "/rest/v1/messages?room=eq.$enc&id=gt.$afterId&order=id.asc&limit=100"
         }
+        val (code, text) = call("GET", path, null, token(c))
+        if (code !in 200..299) throw Exception(errorText(code, text))
+        val arr = JSONArray(text)
+        val list = (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            val storedPath = o.optString("media_url")
+            val mediaType = o.optString("media_type")
+            val signed = if (storedPath.isNotBlank()) {
+                runCatching { signedMediaUrl(c, storedPath) }.getOrDefault("")
+            } else {
+                ""
+            }
+            Msg(
+                id = o.getLong("id"),
+                // Поддерживаем стандартное поле user_id и старое ошибочно названное user_idd.
+                userId = o.optString("user_id").ifBlank { o.optString("user_idd") },
+                name = o.optString("name"),
+                body = o.optString("body"),
+                createdAt = o.optString("created_at"),
+                mediaUrl = signed,
+                mediaType = mediaType,
+                replyToId = if (o.isNull("reply_to_id")) null else o.optLong("reply_to_id"),
+                replyToBody = o.optString("reply_to_body")
+            )
+        }
+        if (afterId <= 0L) list.reversed() else list
+    }
 
     fun sendMessage(
         c: Context,
@@ -258,7 +251,6 @@ object Api {
             .put("reply_to_id", replyToId ?: JSONObject.NULL)
             .put("reply_to_body", if (replyToBody.isBlank()) JSONObject.NULL else replyToBody)
             .toString()
-
         val (code, text) = call(
             "POST",
             "/rest/v1/messages",
@@ -278,16 +270,19 @@ object Api {
         body: String
     ): Boolean {
         if (body.isBlank() || body.length > 2000) return false
-        val encodedRoom = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
-        val json = JSONObject().put("body", body).toString()
-        val (code, _) = call(
-            method = "PATCH",
-            path = "/rest/v1/messages?id=eq.$id&room=eq.$encodedRoom&user_id=eq.$userId",
-            body = json,
-            token = token(c),
-            prefer = "return=minimal"
-        )
-        return code in 200..299
+        return runCatching {
+            val encodedRoom = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
+            val json = JSONObject().put("body", body).toString()
+            val (code, response) = call(
+                method = "PATCH",
+                path = "/rest/v1/messages?id=eq.$id&room=eq.$encodedRoom&user_id=eq.$userId",
+                body = json,
+                token = token(c),
+                prefer = "return=representation"
+            )
+            if (code !in 200..299) return@runCatching false
+            JSONArray(response).length() > 0
+        }.getOrDefault(false)
     }
 
     fun deleteMessage(
@@ -296,70 +291,77 @@ object Api {
         room: String,
         userId: String
     ): Boolean {
-        val encodedRoom = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
-        val (code, _) = call(
-            method = "DELETE",
-            path = "/rest/v1/messages?id=eq.$id&room=eq.$encodedRoom&user_id=eq.$userId",
-            token = token(c),
-            prefer = "return=minimal"
-        )
-        return code in 200..299
+        return runCatching {
+            val encodedRoom = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
+            val (code, response) = call(
+                method = "DELETE",
+                path = "/rest/v1/messages?id=eq.$id&room=eq.$encodedRoom&user_id=eq.$userId",
+                token = token(c),
+                prefer = "return=representation"
+            )
+            if (code !in 200..299) return@runCatching false
+            JSONArray(response).length() > 0
+        }.getOrDefault(false)
     }
 
     /** Загружает выбранный файл в закрытый bucket chat-media и возвращает путь объекта. */
-    fun uploadChatMedia(c: Context, room: String, uri: Uri): Result<Pair<String, String>> =
-        runCatching {
-            val mime = c.contentResolver.getType(uri)
-                ?: throw Exception("Не удалось определить тип файла")
-            val allowed = setOf(
-                "image/jpeg", "image/png", "image/webp", "image/gif",
-                "video/mp4", "video/webm", "video/quicktime"
-            )
-            if (mime !in allowed) throw Exception("Этот формат не поддерживается: $mime")
-            val bytes = c.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: throw Exception("Не удалось прочитать файл")
-            if (bytes.size > 50 * 1024 * 1024) throw Exception("Файл больше 50 МБ")
-            val uid = Session.user(c)?.id ?: throw Exception("Сначала войдите в аккаунт")
-            val safeRoom = room.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)
-            val ext = when (mime) {
-                "image/jpeg" -> "jpg"
-                "image/png" -> "png"
-                "image/webp" -> "webp"
-                "image/gif" -> "gif"
-                "video/mp4" -> "mp4"
-                "video/webm" -> "webm"
-                else -> "mov"
-            }
-            val path = "$uid/$safeRoom/${UUID.randomUUID()}.$ext"
-            val encodedPath = path.split("/").joinToString("/") {
-                URLEncoder.encode(it, "UTF-8").replace("+", "%20")
-            }
-            val conn = URL(base() + "/storage/v1/object/chat-media/" + encodedPath)
-                .openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 20000
-            conn.readTimeout = 60000
-            conn.doOutput = true
-            conn.setRequestProperty("apikey", Settings.serverKey.trim())
-            conn.setRequestProperty("Authorization", "Bearer ${token(c)}")
-            conn.setRequestProperty("Content-Type", mime)
-            conn.setRequestProperty("x-upsert", "false")
-            conn.outputStream.use { it.write(bytes) }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                val error = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                throw Exception(errorText(code, error))
-            }
-            conn.disconnect()
-            path to mime
+    fun uploadChatMedia(c: Context, room: String, uri: Uri): Result<Pair<String, String>> = runCatching {
+        val mime = c.contentResolver.getType(uri) ?: throw Exception("Не удалось определить тип файла")
+        val allowed = setOf(
+            "image/jpeg", "image/png", "image/webp", "image/gif",
+            "video/mp4", "video/webm", "video/quicktime"
+        )
+        if (mime !in allowed) throw Exception("Этот формат не поддерживается: $mime")
+        val bytes = c.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw Exception("Не удалось прочитать файл")
+        if (bytes.size > 50 * 1024 * 1024) throw Exception("Файл больше 50 МБ")
+        val uid = Session.user(c)?.id ?: throw Exception("Сначала войдите в аккаунт")
+        val safeRoom = room.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)
+        val ext = when (mime) {
+            "image/jpeg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "video/mp4" -> "mp4"
+            "video/webm" -> "webm"
+            else -> "mov"
         }
+        val path = "$uid/$safeRoom/${UUID.randomUUID()}.$ext"
+        val conn = URL(
+            base() + "/storage/v1/object/chat-media/" +
+                path.split("/").joinToString("/") {
+                    URLEncoder.encode(it, "UTF-8").replace("+", "%20")
+                }
+        ).openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.connectTimeout = 20000
+        conn.readTimeout = 60000
+        conn.doOutput = true
+        conn.setRequestProperty("apikey", Settings.serverKey.trim())
+        conn.setRequestProperty("Authorization", "Bearer ${token(c)}")
+        conn.setRequestProperty("Content-Type", mime)
+        conn.setRequestProperty("x-upsert", "false")
+        conn.outputStream.use { it.write(bytes) }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val error = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            throw Exception(errorText(code, error))
+        }
+        conn.disconnect()
+        path to mime
+    }
 
     private fun signedMediaUrl(c: Context, path: String): String {
         val encoded = path.split("/").joinToString("/") {
             URLEncoder.encode(it, "UTF-8").replace("+", "%20")
         }
         val body = JSONObject().put("expiresIn", 3600).toString()
-        val (code, text) = call("POST", "/storage/v1/object/sign/chat-media/$encoded", body, token(c))
+        val (code, text) = call(
+            "POST",
+            "/storage/v1/object/sign/chat-media/$encoded",
+            body,
+            token(c)
+        )
         if (code !in 200..299) throw Exception(errorText(code, text))
         val signed = JSONObject(text).optString("signedURL")
         if (signed.isBlank()) throw Exception("Supabase не вернул ссылку на вложение")
@@ -378,30 +380,25 @@ object Rooms {
 
     fun list(c: Context): List<String> {
         val out = mutableListOf("general")
-        val group = Store.group(c).ifBlank { availableGroups(c).firstOrNull() ?: "" }
-        if (group.isNotBlank()) out += "group:$group"
-        out += (sp(c).getString("custom", "") ?: "")
-            .split('\n')
-            .filter { it.isNotBlank() }
+        val g = Store.group(c).ifBlank { availableGroups(c).firstOrNull() ?: "" }
+        if (g.isNotBlank()) out += "group:$g"
+        out += (sp(c).getString("custom", "") ?: "").split('\n').filter { it.isNotBlank() }
         return out.distinct()
     }
 
     fun add(c: Context, name: String) {
         val n = name.trim().take(40)
         if (n.isEmpty()) return
-        val current = (sp(c).getString("custom", "") ?: "")
-            .split('\n')
-            .filter { it.isNotBlank() }
+        val cur = (sp(c).getString("custom", "") ?: "").split('\n').filter { it.isNotBlank() }
         val room = "room:$n"
-        if (room in current) return
-        sp(c).edit().putString("custom", (current + room).joinToString("\n")).apply()
+        if (room in cur) return
+        sp(c).edit().putString("custom", (cur + room).joinToString("\n")).apply()
     }
 
     fun remove(c: Context, room: String) {
-        val current = (sp(c).getString("custom", "") ?: "")
-            .split('\n')
-            .filter { it.isNotBlank() && it != room }
-        sp(c).edit().putString("custom", current.joinToString("\n")).apply()
+        val cur = (sp(c).getString("custom", "") ?: "")
+            .split('\n').filter { it.isNotBlank() && it != room }
+        sp(c).edit().putString("custom", cur.joinToString("\n")).apply()
     }
 
     fun seen(c: Context, room: String): Long = sp(c).getLong("seen_$room", 0L)
