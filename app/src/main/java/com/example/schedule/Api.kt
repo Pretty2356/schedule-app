@@ -40,6 +40,14 @@ create policy "read messages" on public.messages for select to authenticated usi
 create policy "write messages" on public.messages for insert to authenticated with check (auth.uid() = user_id);
 alter table public.messages add column if not exists media_url text;
 alter table public.messages add column if not exists media_type text;
+alter table public.messages add column if not exists reply_to_id bigint;
+alter table public.messages add column if not exists reply_to_body text;
+drop policy if exists "update own messages" on public.messages;
+drop policy if exists "delete own messages" on public.messages;
+create policy "update own messages" on public.messages for update to authenticated
+using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "delete own messages" on public.messages for delete to authenticated
+using (auth.uid() = user_id);
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('chat-media', 'chat-media', false, 52428800,
   array['image/jpeg','image/png','image/webp','image/gif','video/mp4','video/webm','video/quicktime'])
@@ -205,7 +213,7 @@ object Api {
 } else ""
             Msg(
     o.getLong("id"),
-    o.optString("user_idd"),
+    o.optString("user_id"),
     o.optString("name"),
     o.optString("body"),
     o.optString("created_at"),

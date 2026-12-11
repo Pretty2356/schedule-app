@@ -188,6 +188,30 @@ private fun Bubble(
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             if (!mine) Text(m.name, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = accent.a)
+            if (m.replyToId != null && m.replyToBody.isNotBlank()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black.copy(alpha = 0.22f))
+                        .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        "↩ ${if (mine) "Вы" else m.name}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent.a
+                    )
+                    Text(
+                        m.replyToBody,
+                        fontSize = 12.sp,
+                        color = Color.White.copy(alpha = 0.8f),
+                        maxLines = 2
+                    )
+                }
+            }
             if (m.body.isNotBlank()) Text(m.body, fontSize = 15.sp)
             if (m.mediaUrl.isNotBlank()) {
                 if (m.mediaType.startsWith("image/")) {
@@ -200,9 +224,9 @@ private fun Bubble(
                     )
                 }
             }
-           TextButton(onClick = onReply) {
-    Text("Ответить", fontSize = 12.sp)
-}
+            TextButton(onClick = onReply) {
+                Text("Ответить", fontSize = 12.sp)
+            }
             Text(
                 timeOf(m.createdAt), fontSize = 10.sp,
                 color = Color.White.copy(alpha = 0.6f),
