@@ -358,77 +358,77 @@ fun deleteMessage(
         if (signed.isBlank()) throw Exception("Supabase не вернул ссылку на вложение")
         return if (signed.startsWith("http")) signed else base() + "/storage/v1" + if (signed.startsWith("/")) signed else "/$signed"
     }
+
+    /** Эмодзи-реакции: у каждого пользователя максимум одна реакция на сообщение. */
+    object Reactions {
+        /** Все реакции для выбранных сообщений. Вызывать не из главного потока. */
+        fun fetch(c: Context, ids: List<Long>): Result<List<Reaction>> = runCatching {
+            if (ids.isEmpty()) return@runCatching emptyList()
+            val inList = ids.joinToString(",") { it.toString() }
+            val path = "/rest/v1/message_reactions?message_id=in.($inList)&select=message_id,emoji,user_id&order=id.asc&limit=2000"
+            val (code, text) = call("GET", path, null, token(c))
+            if (code !in 200..299) throw Exception(errorText(code, text))
+            val arr = JSONArray(text)
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                Reaction(o.getLong("message_id"), o.getString("emoji"), o.getString("user_id"))
+            }
+        }
+
+        /** Ставит реакцию; если она уже стоит — снимает. true = реакция теперь стоит. */
+        fun toggle(c: Context, messageId: Long, emoji: String): Result<Boolean> = runCatching {
+            val uid = Session.user(c)?.id ?: throw Exception("Нужно войти в аккаунт")
+            val enc = URLEncoder.encode(emoji, "UTF-8").replace("+", "%20")
+            val get = call(
+                "GET",
+                "/rest/v1/message_reactions?message_id=eq.$messageId&emoji=eq.$enc&user_id=eq.$uid&select=id&limit=1",
+                null,
+                token(c)
+            )
+            if (get.first !in 200..299) throw Exception(errorText(get.first, get.second))
+            val exists = JSONArray(get.second).length() > 0
+            if (exists) {
+                val del = call(
+                    "DELETE",
+                    "/rest/v1/message_reactions?message_id=eq.$messageId&emoji=eq.$enc&user_id=eq.$uid",
+                    null,
+                    token(c),
+                    "return=minimal"
+                )
+                if (del.first !in 200..299) throw Exception(errorText(del.first, del.second))
+                false
+            } else {
+                call(
+                    "DELETE",
+                    "/rest/v1/message_reactions?message_id=eq.$messageId&user_id=eq.$uid",
+                    null,
+                    token(c),
+                    "return=minimal"
+                )
+                val ins = call(
+                    "POST",
+                    "/rest/v1/message_reactions",
+                    JSONObject()
+                        .put("message_id", messageId)
+                        .put("user_id", uid)
+                        .put("emoji", emoji)
+                        .toString(),
+                    token(c),
+                    "return=minimal"
+                )
+                if (ins.first !in 200..299) throw Exception(errorText(ins.first, ins.second))
+                true
+            }
+        }
+    }
 }
 
-/** Эмодзи-реакции: у каждого пользователя максимум одна реакция на сообщение. */
+/** Эмодзи-реакция: у каждого пользователя максимум одна на сообщение. */
 data class Reaction(
     val messageId: Long,
     val emoji: String,
     val userId: String
 )
-
-object Reactions {
-    /** Все реакции комнаты: сообщения выбранных id. Вызывать не из главного потока. */
-    fun fetch(c: Context, ids: List<Long>): Result<List<Reaction>> = runCatching {
-        if (ids.isEmpty()) return@runCatching emptyList()
-        val inList = ids.joinToString(",") { it.toString() }
-        val path = "/rest/v1/message_reactions?message_id=in.($inList)&select=message_id,emoji,user_id&order=id.asc&limit=2000"
-        val (code, text) = call("GET", path, null, token(c))
-        if (code !in 200..299) throw Exception(errorText(code, text))
-        val arr = JSONArray(text)
-        (0 until arr.length()).map {
-            val o = arr.getJSONObject(it)
-            Reaction(o.getLong("message_id"), o.getString("emoji"), o.getString("user_id"))
-        }
-    }
-
-    /** Ставит реакцию; если она уже стоит — снимает. true = реакция теперь стоит. */
-    fun toggle(c: Context, messageId: Long, emoji: String): Result<Boolean> = runCatching {
-        val uid = Session.user(c)?.id ?: throw Exception("Нужно войти в аккаунт")
-        val enc = URLEncoder.encode(emoji, "UTF-8").replace("+", "%20")
-        val get = call(
-            "GET",
-            "/rest/v1/message_reactions?message_id=eq.$messageId&emoji=eq.$enc&user_id=eq.$uid&select=id&limit=1",
-            null,
-            token(c)
-        )
-        if (get.first !in 200..299) throw Exception(errorText(get.first, get.second))
-        val exists = JSONArray(get.second).length() > 0
-        if (exists) {
-            val del = call(
-                "DELETE",
-                "/rest/v1/message_reactions?message_id=eq.$messageId&emoji=eq.$enc&user_id=eq.$uid",
-                null,
-                token(c),
-                "return=minimal"
-            )
-            if (del.first !in 200..299) throw Exception(errorText(del.first, del.second))
-            false
-        } else {
-            // снимаем другие свои реакции на этом сообщении: одна реакция на пользователя
-            call(
-                "DELETE",
-                "/rest/v1/message_reactions?message_id=eq.$messageId&user_id=eq.$uid",
-                null,
-                token(c),
-                "return=minimal"
-            )
-            val ins = call(
-                "POST",
-                "/rest/v1/message_reactions",
-                JSONObject()
-                    .put("message_id", messageId)
-                    .put("user_id", uid)
-                    .put("emoji", emoji)
-                    .toString(),
-                token(c),
-                "return=minimal"
-            )
-            if (ins.first !in 200..299) throw Exception(errorText(ins.first, ins.second))
-            true
-        }
-    }
-}
 
 /** Список комнат чата и «прочитанное». */
 object Rooms {

@@ -299,15 +299,15 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
             }
             val ids = msgs.map { it.id }
             val idsKey = ids.joinToString(",")
-            withContext(Dispatchers.IO) { Reactions.fetch(ctx, ids) }.onSuccess { list2 ->
-                if (idsKey == msgs.joinToString(",") { it.id }) reactions = list2.groupBy { it.messageId }
+            withContext(Dispatchers.IO) { Api.Reactions.fetch(ctx, ids) }.onSuccess { list2 ->
+                if (idsKey == msgs.joinToString(",") { it.id.toString() }) reactions = list2.groupBy { it.messageId }
             }.onFailure { }
         }.onFailure { err = it.message ?: "Ошибка сети" }
     }
 
     fun toggleReaction(m: Msg, emoji: String) {
         scope.launch {
-            val r = withContext(Dispatchers.IO) { Reactions.toggle(ctx, m.id, emoji) }
+            val r = withContext(Dispatchers.IO) { Api.Reactions.toggle(ctx, m.id, emoji) }
             r.onFailure { err = it.message ?: "Не удалось поставить реакцию" }
             r.onSuccess { pull(false) }
         }
