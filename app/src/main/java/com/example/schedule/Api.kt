@@ -92,6 +92,7 @@ with check (auth.uid() = user_id);
 drop policy if exists "update own read" on public.room_reads;
 create policy "update own read" on public.room_reads for update to authenticated
 using (auth.uid() = user_id) with check (auth.uid() = user_id);
+grant select, insert, update, delete on public.room_reads to authenticated;
 """.trimIndent()
 
 /** Вход, токены и данные профиля. */
@@ -457,41 +458,19 @@ fun deleteMessage(
         fun mark(c: Context, room: String, id: Long): Result<Boolean> = runCatching {
             val uid = Session.user(c)?.id ?: throw Exception("Нужно войти в аккаунт")
             val enc = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
-            val get = call(
-                "GET",
-                "/rest/v1/room_reads?room=eq.$enc&user_id=eq.$uid&select=last_read_id&limit=1",
-                null,
-                token(c)
-            )
-            if (get.first !in 200..299) throw Exception(errorText(get.first, get.second))
-            val arr = JSONArray(get.second)
-            if (arr.length() > 0 && arr.getJSONObject(0).optLong("last_read_id") >= id) return@runCatching true
             val body = JSONObject()
                 .put("room", room)
                 .put("user_id", uid)
                 .put("last_read_id", id)
-                .put("updated_at", java.time.Instant.now().toString())
                 .toString()
-            val code = if (arr.length() > 0) {
-                val up = call(
-                    "PATCH",
-                    "/rest/v1/room_reads?room=eq.$enc&user_id=eq.$uid",
-                    body,
-                    token(c),
-                    "return=minimal"
-                )
-                up.first
-            } else {
-                val ins = call(
-                    "POST",
-                    "/rest/v1/room_reads",
-                    body,
-                    token(c),
-                    "return=minimal"
-                )
-                ins.first
-            }
-            if (code !in 200..299) throw Exception(errorText(code, ""))
+            val code = call(
+                "POST",
+                "/rest/v1/room_reads?on_conflict=room,user_id",
+                body,
+                token(c),
+                "return=minimal,resolution=merge-duplicates"
+            ).first
+            if (code !in 200..299) throw Exception("mark read failed ($code)")
             true
         }
     }
