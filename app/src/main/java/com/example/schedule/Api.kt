@@ -76,6 +76,22 @@ create policy "add reaction" on public.message_reactions for insert to authentic
 with check (auth.uid() = user_id);
 create policy "remove own reaction" on public.message_reactions for delete to authenticated
 using (auth.uid() = user_id);
+create table if not exists public.room_reads (
+  room text not null,
+  user_id uuid not null default auth.uid(),
+  last_read_id bigint not null,
+  updated_at timestamptz not null default now(),
+  primary key (room, user_id)
+);
+alter table public.room_reads enable row level security;
+drop policy if exists "read room reads" on public.room_reads;
+drop policy if exists "upsert own read" on public.room_reads;
+create policy "read room reads" on public.room_reads for select to authenticated using (true);
+create policy "upsert own read" on public.room_reads for insert to authenticated
+with check (auth.uid() = user_id);
+drop policy if exists "update own read" on public.room_reads;
+create policy "update own read" on public.room_reads for update to authenticated
+using (auth.uid() = user_id) with check (auth.uid() = user_id);
 """.trimIndent()
 
 /** Вход, токены и данные профиля. */
@@ -421,6 +437,64 @@ fun deleteMessage(
             }
         }
     }
+
+    /** Статусы прочтения: до какого сообщения каждый участник дочитал комнату. */
+    object Reads {
+        /** Все отметки прочтения комнаты. Вызывать не из главного потока. */
+        fun fetch(c: Context, room: String): Result<List<RoomRead>> = runCatching {
+            val enc = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
+            val path = "/rest/v1/room_reads?room=eq.$enc&select=user_id,last_read_id&limit=200"
+            val (code, text) = call("GET", path, null, token(c))
+            if (code !in 200..299) throw Exception(errorText(code, text))
+            val arr = JSONArray(text)
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                RoomRead(o.getString("user_id"), o.getLong("last_read_id"))
+            }
+        }
+
+        /** Отмечает «дочитал до сообщения id» (только вперёд). Вызывать не из главного потока. */
+        fun mark(c: Context, room: String, id: Long): Result<Boolean> = runCatching {
+            val uid = Session.user(c)?.id ?: throw Exception("Нужно войти в аккаунт")
+            val enc = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
+            val get = call(
+                "GET",
+                "/rest/v1/room_reads?room=eq.$enc&user_id=eq.$uid&select=last_read_id&limit=1",
+                null,
+                token(c)
+            )
+            if (get.first !in 200..299) throw Exception(errorText(get.first, get.second))
+            val arr = JSONArray(get.second)
+            if (arr.length() > 0 && arr.getJSONObject(0).optLong("last_read_id") >= id) return@runCatching true
+            val body = JSONObject()
+                .put("room", room)
+                .put("user_id", uid)
+                .put("last_read_id", id)
+                .put("updated_at", java.time.Instant.now().toString())
+                .toString()
+            val code = if (arr.length() > 0) {
+                val up = call(
+                    "PATCH",
+                    "/rest/v1/room_reads?room=eq.$enc&user_id=eq.$uid",
+                    body,
+                    token(c),
+                    "return=minimal"
+                )
+                up.first
+            } else {
+                val ins = call(
+                    "POST",
+                    "/rest/v1/room_reads",
+                    body,
+                    token(c),
+                    "return=minimal"
+                )
+                ins.first
+            }
+            if (code !in 200..299) throw Exception(errorText(code, ""))
+            true
+        }
+    }
 }
 
 /** Эмодзи-реакция: у каждого пользователя максимум одна на сообщение. */
@@ -428,6 +502,12 @@ data class Reaction(
     val messageId: Long,
     val emoji: String,
     val userId: String
+)
+
+/** Отметка прочтения: пользователь дочитал комнату до сообщения lastReadId. */
+data class RoomRead(
+    val userId: String,
+    val lastReadId: Long
 )
 
 /** Список комнат чата и «прочитанное». */

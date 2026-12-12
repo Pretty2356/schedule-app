@@ -160,6 +160,7 @@ private fun Bubble(
     mine: Boolean,
     reactions: List<Reaction>,
     myUserId: String,
+    othersMaxReadId: Long,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onReply: () -> Unit,
@@ -236,6 +237,16 @@ private fun Bubble(
                     color = Color.White.copy(alpha = 0.6f),
                     modifier = Modifier.align(Alignment.End)
                 )
+                if (mine) {
+                    val read = othersMaxReadId >= m.id
+                    Text(
+                        if (read) "✓✓ прочитано" else "✓ отправлено",
+                        fontSize = 10.sp,
+                        fontWeight = if (read) FontWeight.Bold else FontWeight.Normal,
+                        color = if (read) accent.a else Color.White.copy(alpha = 0.6f),
+                        modifier = Modifier.align(Alignment.End)
+                    )
+                }
             }
         }
         if (reactions.isNotEmpty()) {
@@ -282,6 +293,7 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     var editText by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf<Msg?>(null) }
     var reactions by remember { mutableStateOf(mapOf<Long, List<Reaction>>()) }
+    var reads by remember { mutableStateOf(listOf<RoomRead>()) }
     var working by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
@@ -302,6 +314,13 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
             withContext(Dispatchers.IO) { Api.Reactions.fetch(ctx, ids) }.onSuccess { list2 ->
                 if (idsKey == msgs.joinToString(",") { it.id.toString() }) reactions = list2.groupBy { it.messageId }
             }.onFailure { }
+            withContext(Dispatchers.IO) { Api.Reads.fetch(ctx, room) }.onSuccess { list2 ->
+                reads = list2
+            }.onFailure { }
+            val top = msgs.maxOfOrNull { it.id } ?: 0L
+            if (top > 0L) {
+                withContext(Dispatchers.IO) { Api.Reads.mark(ctx, room, top) }.onFailure { }
+            }
         }.onFailure { err = it.message ?: "Ошибка сети" }
     }
 
@@ -504,6 +523,7 @@ if (result) {
                     mine = m.userId == me.id,
                     reactions = reactions[m.id].orEmpty(),
                     myUserId = me.id,
+                    othersMaxReadId = reads.filter { it.userId != me.id }.maxOfOrNull { it.lastReadId } ?: 0L,
                     onClick = {
                         if (m.mediaUrl.isNotBlank()) openUrl(ctx, m.mediaUrl)
                         else {
