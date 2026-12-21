@@ -93,6 +93,41 @@ drop policy if exists "update own read" on public.room_reads;
 create policy "update own read" on public.room_reads for update to authenticated
 using (auth.uid() = user_id) with check (auth.uid() = user_id);
 grant select, insert, update, delete on public.room_reads to authenticated;
+create table if not exists public.room_typing (
+  room text not null,
+  user_id uuid not null default auth.uid(),
+  name text not null,
+  updated_at timestamptz not null default now(),
+  primary key (room, user_id)
+);
+alter table public.room_typing enable row level security;
+drop policy if exists "read typing" on public.room_typing;
+drop policy if exists "insert own typing" on public.room_typing;
+drop policy if exists "update own typing" on public.room_typing;
+drop policy if exists "delete own typing" on public.room_typing;
+create policy "read typing" on public.room_typing for select to authenticated using (true);
+create policy "insert own typing" on public.room_typing for insert to authenticated
+with check (auth.uid() = user_id);
+create policy "update own typing" on public.room_typing for update to authenticated
+using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "delete own typing" on public.room_typing for delete to authenticated
+using (auth.uid() = user_id);
+grant select, insert, update, delete on public.room_typing to authenticated;
+create or replace function public.touch_room_typing() returns trigger language plpgsql as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+drop trigger if exists room_typing_touch on public.room_typing;
+create trigger room_typing_touch before insert or update on public.room_typing
+for each row execute function public.touch_room_typing();
+create or replace function public.typing_now(p_room text)
+returns table (user_id uuid, name text) language sql stable as $$
+  select t.user_id, t.name from public.room_typing t
+  where t.room = p_room and t.updated_at > now() - interval '6 seconds';
+$$;
+grant execute on function public.typing_now(text) to authenticated;
 """.trimIndent()
 
 /** Вход, токены и данные профиля. */
@@ -474,6 +509,55 @@ fun deleteMessage(
             true
         }
     }
+
+    /** Статус «печатает…»: строка живёт ~6 секунд на сервере и обновляется, пока человек набирает текст. */
+    object Typing {
+        /** «Я печатаю». Вызывать не чаще раза в пару секунд. Вызывать не из главного потока. */
+        fun ping(c: Context, room: String, name: String): Result<Boolean> = runCatching {
+            val uid = Session.user(c)?.id ?: throw Exception("Нужно войти в аккаунт")
+            val body = JSONObject()
+                .put("room", room)
+                .put("user_id", uid)
+                .put("name", name)
+                .toString()
+            val code = call(
+                "POST",
+                "/rest/v1/room_typing?on_conflict=room,user_id",
+                body,
+                token(c),
+                "return=minimal,resolution=merge-duplicates"
+            ).first
+            if (code !in 200..299) throw Exception("typing failed ($code)")
+            true
+        }
+
+        /** «Я перестал печатать» (отправил сообщение, стёр текст или вышел из чата). */
+        fun stop(c: Context, room: String): Result<Boolean> = runCatching {
+            val uid = Session.user(c)?.id ?: throw Exception("Нужно войти в аккаунт")
+            val enc = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
+            val code = call(
+                "DELETE",
+                "/rest/v1/room_typing?room=eq.$enc&user_id=eq.$uid",
+                null,
+                token(c),
+                "return=minimal"
+            ).first
+            if (code !in 200..299) throw Exception("typing stop failed ($code)")
+            true
+        }
+
+        /** Кто печатает прямо сейчас (включая меня — фильтруйте по userId). */
+        fun fetch(c: Context, room: String): Result<List<Typer>> = runCatching {
+            val body = JSONObject().put("p_room", room).toString()
+            val (code, text) = call("POST", "/rest/v1/rpc/typing_now", body, token(c))
+            if (code !in 200..299) throw Exception(errorText(code, text))
+            val arr = JSONArray(text)
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                Typer(o.getString("user_id"), o.optString("name"))
+            }
+        }
+    }
 }
 
 /** Эмодзи-реакция: у каждого пользователя максимум одна на сообщение. */
@@ -481,6 +565,12 @@ data class Reaction(
     val messageId: Long,
     val emoji: String,
     val userId: String
+)
+
+/** Участник, который сейчас печатает. */
+data class Typer(
+    val userId: String,
+    val name: String
 )
 
 /** Отметка прочтения: пользователь дочитал комнату до сообщения lastReadId. */

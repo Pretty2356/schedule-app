@@ -295,6 +295,8 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     var reactions by remember { mutableStateOf(mapOf<Long, List<Reaction>>()) }
     var reads by remember { mutableStateOf(listOf<RoomRead>()) }
     var working by remember { mutableStateOf(false) }
+    var typers by remember(room) { mutableStateOf(listOf<Typer>()) }
+    var lastTypingPing by remember(room) { mutableStateOf(0L) }
     val listState = rememberLazyListState()
 
     suspend fun pull(full: Boolean = false) {
@@ -308,6 +310,7 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
             } else if (list.isNotEmpty()) {
                 msgs = (msgs + list).distinctBy { it.id }.sortedBy { it.id }
                 Rooms.setSeen(ctx, room, msgs.maxOf { it.id })
+                typers = typers.filter { t -> list.none { it.userId == t.userId } }
             }
             val ids = msgs.map { it.id }
             val idsKey = ids.joinToString(",")
@@ -355,7 +358,14 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
         }
     }
 
+    fun stopTyping() {
+        if (lastTypingPing == 0L) return
+        lastTypingPing = 0L
+        scope.launch { withContext(Dispatchers.IO) { Api.Typing.stop(ctx, room) } }
+    }
+
     fun send(body: String) {
+        stopTyping()
         scope.launch {
             val r = withContext(Dispatchers.IO) {
     Api.sendMessage(
@@ -385,6 +395,25 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     }
     LaunchedEffect(msgs.size) {
         if (msgs.isNotEmpty()) listState.animateScrollToItem(0)
+    }
+    // Статус «печатает…»: опрашиваем чаще, чем сообщения, чтобы индикатор не отставал.
+    LaunchedEffect(room) {
+        while (true) {
+            withContext(Dispatchers.IO) { Api.Typing.fetch(ctx, room) }.onSuccess { list ->
+                val others = list.filter { it.userId != me.id }
+                val someoneStopped = typers.any { old -> others.none { it.userId == old.userId } }
+                typers = others
+                // человек перестал печатать — скорее всего, его сообщение уже отправлено: подтянем сразу
+                if (someoneStopped) pull(false)
+            }
+            delay(1500)
+        }
+    }
+    DisposableEffect(room) {
+        onDispose {
+            val appCtx = ctx.applicationContext
+            Thread { Api.Typing.stop(appCtx, room) }.start()
+        }
     }
 
     selectedMessage?.let { message ->
@@ -537,6 +566,20 @@ if (result) {
                 )
             }
         }
+        if (typers.isNotEmpty()) {
+            val typingLabel = when (typers.size) {
+                1 -> "${typers[0].name} печатает…"
+                2 -> "${typers[0].name} и ${typers[1].name} печатают…"
+                else -> "${typers[0].name}, ${typers[1].name} и ещё ${typers.size - 2} печатают…"
+            }
+            Text(
+                typingLabel,
+                fontSize = 12.sp,
+                color = Color.White.copy(alpha = 0.7f),
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+            )
+        }
         if (replyingMessage != null) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -556,7 +599,18 @@ if (result) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = { new ->
+                    text = new
+                    if (new.isBlank()) {
+                        stopTyping()
+                    } else {
+                        val now = System.currentTimeMillis()
+                        if (now - lastTypingPing > 2500L) {
+                            lastTypingPing = now
+                            scope.launch { withContext(Dispatchers.IO) { Api.Typing.ping(ctx, room, me.name) } }
+                        }
+                    }
+                },
                 modifier = Modifier.weight(1f),
                 placeholder = { Text("Сообщение") },
                 shape = RoundedCornerShape(24.dp),
