@@ -128,6 +128,18 @@ returns table (user_id uuid, name text) language sql stable as $$
   where t.room = p_room and t.updated_at > now() - interval '6 seconds';
 $$;
 grant execute on function public.typing_now(text) to authenticated;
+alter table public.messages replica identity full;
+do $$
+declare t text;
+begin
+  foreach t in array array['messages','message_reactions','room_reads','room_typing'] loop
+    begin
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    exception when duplicate_object or undefined_object then null;
+    end;
+  end loop;
+end;
+$$;
 """.trimIndent()
 
 /** Вход, токены и данные профиля. */
@@ -255,6 +267,10 @@ object Api {
         Session.saveAuth(c, JSONObject(text))
         return Session.access(c)
     }
+
+    /** Для Realtime: адрес сервера и актуальный токен доступа. */
+    fun serverBase(): String = base()
+    fun accessToken(c: Context): String = token(c)
 
     fun updateName(c: Context, name: String): Result<Boolean> = runCatching {
         val body = JSONObject().put("data", JSONObject().put("name", name.trim())).toString()
@@ -556,6 +572,37 @@ fun deleteMessage(
                 val o = arr.getJSONObject(it)
                 Typer(o.getString("user_id"), o.optString("name"))
             }
+        }
+    }
+
+    /** Счётчики непрочитанных: сообщения других людей новее моей отметки прочтения. */
+    object Unread {
+        fun counts(c: Context, rooms: List<String>): Result<Map<String, Int>> = runCatching {
+            val uid = Session.user(c)?.id ?: throw Exception("Нужно войти в аккаунт")
+            val tk = token(c)
+            val (code, text) = call(
+                "GET", "/rest/v1/room_reads?user_id=eq.$uid&select=room,last_read_id&limit=500", null, tk
+            )
+            if (code !in 200..299) throw Exception(errorText(code, text))
+            val arr = JSONArray(text)
+            val lastRead = HashMap<String, Long>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                lastRead[o.getString("room")] = o.getLong("last_read_id")
+            }
+            val out = LinkedHashMap<String, Int>()
+            for (room in rooms) {
+                val enc = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
+                val after = lastRead[room] ?: 0L
+                val (c2, t2) = call(
+                    "GET",
+                    "/rest/v1/messages?room=eq.$enc&id=gt.$after&user_id=neq.$uid&select=id&limit=100",
+                    null, tk
+                )
+                if (c2 !in 200..299) throw Exception(errorText(c2, t2))
+                out[room] = JSONArray(t2).length()
+            }
+            out
         }
     }
 }

@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,6 +59,16 @@ class MainActivity : ComponentActivity() {
                 Surface(color = Color.Transparent, contentColor = Color.White) { App(shared) }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ChatState.foreground = true
+    }
+
+    override fun onStop() {
+        ChatState.foreground = false
+        super.onStop()
     }
 }
 
@@ -102,6 +113,46 @@ private fun App(shared: String?) {
 
     // --- аккаунт
     var user by remember { mutableStateOf(Session.user(ctx)) }
+
+    // --- Realtime и счётчики непрочитанных
+    var unread by remember { mutableStateOf(mapOf<String, Int>()) }
+    val openRoom = if (tab == 2) chatRoom else null
+
+    suspend fun refreshUnread() {
+        if (user == null || !Api.configured()) {
+            unread = emptyMap()
+            return
+        }
+        val rooms = Rooms.list(ctx)
+        withContext(Dispatchers.IO) { Api.Unread.counts(ctx, rooms) }.onSuccess { unread = it }
+    }
+
+    LaunchedEffect(user?.id) {
+        if (user != null && Api.configured()) Realtime.start(ctx) else Realtime.stop()
+    }
+    LaunchedEffect(openRoom) { ChatState.openRoom = openRoom }
+    LaunchedEffect(user?.id, openRoom) { refreshUnread() }
+    LaunchedEffect(user?.id) {
+        while (true) {
+            delay(if (Realtime.connected.value) 60_000L else 15_000L)
+            refreshUnread()
+        }
+    }
+    LaunchedEffect(user?.id) {
+        var job: Job? = null
+        Realtime.events.collect { ev ->
+            if (ev.table == "messages" || (ev.table == "room_reads" && ev.userId == user?.id)) {
+                job?.cancel()
+                job = launch {
+                    delay(500)
+                    refreshUnread()
+                }
+            }
+        }
+    }
+    // Открытая комната считается прочитанной — без мигания бейджа
+    val shownUnread = if (openRoom != null) unread + (openRoom to 0) else unread
+    val chatBadge = shownUnread.values.sum()
 
     // --- обновление приложения
     var update by remember { mutableStateOf<Updater.Info?>(null) }
@@ -187,7 +238,7 @@ private fun App(shared: String?) {
                 when (t) {
                     0 -> TodayTab(lessons, now, hasSchedule(ctx), update, { tab = 4; settingsPage = 1 }, { tab = 4; settingsPage = 6 })
                     1 -> WeekTab(lessons, now)
-                    2 -> ChatsTab(user, chatRoom, { chatRoom = it }, { tab = 3 }, { tab = 4; settingsPage = 5 })
+                    2 -> ChatsTab(user, chatRoom, { chatRoom = it }, { tab = 3 }, { tab = 4; settingsPage = 5 }, shownUnread)
                     3 -> ProfileTab(user, { user = it }, current, { tab = 4; settingsPage = 5 })
                     else -> SettingsTab(settingsPage, { settingsPage = it }, src, upd)
                 }
@@ -199,7 +250,8 @@ private fun App(shared: String?) {
                 Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                badges = mapOf(2 to chatBadge)
             )
         }
     }

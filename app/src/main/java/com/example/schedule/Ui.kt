@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -191,7 +192,8 @@ fun GlassBar(
     items: List<Pair<String, String>>,
     selected: Int,
     onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    badges: Map<Int, Int> = emptyMap()
 ) {
     val shape = RoundedCornerShape(32.dp)
     val tint = Settings.accentPair().a
@@ -220,7 +222,13 @@ fun GlassBar(
                     .padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(item.first, fontSize = 19.sp)
+                Box {
+                    Text(item.first, fontSize = 19.sp)
+                    val b = badges[i] ?: 0
+                    if (b > 0) {
+                        CountBadge(b, Modifier.align(Alignment.TopEnd).offset(x = 12.dp, y = (-4).dp))
+                    }
+                }
                 Text(
                     item.second,
                     fontSize = 10.sp,
@@ -276,6 +284,23 @@ fun Avatar(name: String, size: Int = 84) {
             name.trim().take(1).uppercase().ifEmpty { "?" },
             fontSize = (size * 0.45f).sp,
             fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+/** Красный бейдж с числом непрочитанных. */
+@Composable
+internal fun CountBadge(n: Int, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .clip(CircleShape)
+            .background(Color(0xFFFF4D5E))
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            if (n > 99) "99+" else n.toString(),
+            fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White
         )
     }
 }

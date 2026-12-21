@@ -39,6 +39,13 @@ object Notify {
         )
     }
 
+    /** Один и тот же id на комнату — новое сообщение заменяет предыдущее уведомление. */
+    fun chatId(room: String): Int = 2000 + Math.floorMod(room.hashCode(), 900)
+
+    fun cancelChat(c: Context, room: String) {
+        NotificationManagerCompat.from(c).cancel(chatId(room))
+    }
+
     fun canPost(c: Context): Boolean =
         Build.VERSION.SDK_INT < 33 ||
             ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED

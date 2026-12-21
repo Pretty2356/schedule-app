@@ -70,7 +70,8 @@ internal fun ChatsTab(
     room: String?,
     onRoom: (String?) -> Unit,
     goProfile: () -> Unit,
-    goServer: () -> Unit
+    goServer: () -> Unit,
+    unread: Map<String, Int> = emptyMap()
 ) {
     val ctx = LocalContext.current
     BackHandler(enabled = room != null) { onRoom(null) }
@@ -102,12 +103,18 @@ internal fun ChatsTab(
                 }
             } else {
                 rooms.forEach { r ->
+                    val n = unread[r] ?: 0
                     GlassCard(Modifier.fillMaxWidth().clickable { onRoom(r) }) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                Rooms.title(r), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                                Rooms.title(r), fontSize = 17.sp,
+                                fontWeight = if (n > 0) FontWeight.Bold else FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (n > 0) {
+                                CountBadge(n)
+                                Spacer(Modifier.width(8.dp))
+                            }
                             if (r.startsWith("room:")) {
                                 Text(
                                     "✕", fontSize = 16.sp,
@@ -299,6 +306,33 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     var lastTypingPing by remember(room) { mutableStateOf(0L) }
     val listState = rememberLazyListState()
 
+    var lastMarked by remember(room) { mutableStateOf(0L) }
+
+    suspend fun refreshReactions() {
+        val ids = msgs.map { it.id }
+        if (ids.isEmpty()) return
+        val idsKey = ids.joinToString(",")
+        withContext(Dispatchers.IO) { Api.Reactions.fetch(ctx, ids) }.onSuccess { list2 ->
+            if (idsKey == msgs.joinToString(",") { it.id.toString() }) reactions = list2.groupBy { it.messageId }
+        }.onFailure { }
+    }
+
+    suspend fun refreshReads() {
+        withContext(Dispatchers.IO) { Api.Reads.fetch(ctx, room) }.onSuccess { list2 ->
+            reads = list2
+        }.onFailure { }
+    }
+
+    /** Отмечаем «прочитано» только когда приложение на экране, иначе статус был бы ложным. */
+    suspend fun markRead() {
+        if (!ChatState.foreground) return
+        val top = msgs.maxOfOrNull { it.id } ?: 0L
+        if (top <= lastMarked) return
+        val prev = lastMarked
+        lastMarked = top
+        withContext(Dispatchers.IO) { Api.Reads.mark(ctx, room, top) }.onFailure { lastMarked = prev }
+    }
+
     suspend fun pull(full: Boolean = false) {
         val last = if (full) 0L else (msgs.maxOfOrNull { it.id } ?: 0L)
         val r = withContext(Dispatchers.IO) { Api.fetchMessages(ctx, room, last) }
@@ -312,19 +346,20 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
                 Rooms.setSeen(ctx, room, msgs.maxOf { it.id })
                 typers = typers.filter { t -> list.none { it.userId == t.userId } }
             }
-            val ids = msgs.map { it.id }
-            val idsKey = ids.joinToString(",")
-            withContext(Dispatchers.IO) { Api.Reactions.fetch(ctx, ids) }.onSuccess { list2 ->
-                if (idsKey == msgs.joinToString(",") { it.id.toString() }) reactions = list2.groupBy { it.messageId }
-            }.onFailure { }
-            withContext(Dispatchers.IO) { Api.Reads.fetch(ctx, room) }.onSuccess { list2 ->
-                reads = list2
-            }.onFailure { }
-            val top = msgs.maxOfOrNull { it.id } ?: 0L
-            if (top > 0L) {
-                withContext(Dispatchers.IO) { Api.Reads.mark(ctx, room, top) }.onFailure { }
-            }
+            refreshReactions()
+            refreshReads()
+            markRead()
         }.onFailure { err = it.message ?: "Ошибка сети" }
+    }
+
+    suspend fun refreshTyping() {
+        withContext(Dispatchers.IO) { Api.Typing.fetch(ctx, room) }.onSuccess { list ->
+            val others = list.filter { it.userId != me.id }
+            val someoneStopped = typers.any { old -> others.none { it.userId == old.userId } }
+            typers = others
+            // человек перестал печатать — скорее всего, его сообщение уже отправлено: подтянем сразу
+            if (someoneStopped) pull(false)
+        }
     }
 
     fun toggleReaction(m: Msg, emoji: String) {
@@ -390,23 +425,47 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
         while (true) {
             pull(full = ticks % 5 == 0)
             ticks++
-            delay(3000)
+            delay(if (Realtime.connected.value) 15_000L else 3000L)
         }
     }
     LaunchedEffect(msgs.size) {
         if (msgs.isNotEmpty()) listState.animateScrollToItem(0)
     }
-    // Статус «печатает…»: опрашиваем чаще, чем сообщения, чтобы индикатор не отставал.
+    // Статус «печатает…»: пока Realtime не подключён — опрашиваем часто; иначе редкая страховка
+    // на случай, если событие «перестал печатать» потерялось.
     LaunchedEffect(room) {
         while (true) {
-            withContext(Dispatchers.IO) { Api.Typing.fetch(ctx, room) }.onSuccess { list ->
-                val others = list.filter { it.userId != me.id }
-                val someoneStopped = typers.any { old -> others.none { it.userId == old.userId } }
-                typers = others
-                // человек перестал печатать — скорее всего, его сообщение уже отправлено: подтянем сразу
-                if (someoneStopped) pull(false)
+            refreshTyping()
+            delay(if (Realtime.connected.value) 3000L else 1500L)
+        }
+    }
+    // Мгновенные обновления через Realtime.
+    val rtOn by Realtime.connected.collectAsState()
+    LaunchedEffect(rtOn) { if (rtOn) pull(true) } // после (пере)подключения догоняем пропущенное
+    LaunchedEffect(room) {
+        Realtime.events.collect { ev ->
+            when (ev.table) {
+                "messages" -> {
+                    if (ev.room != null && ev.room != room) return@collect
+                    if (ev.room == null && ev.type != "DELETE") return@collect
+                    if (ev.type == "INSERT") pull(false) else pull(true)
+                }
+                "message_reactions" -> {
+                    if (ev.userId == me.id && ev.type != "DELETE") return@collect
+                    val mid = ev.record?.takeIf { it.has("message_id") }?.optLong("message_id")
+                    if (mid == null || msgs.any { it.id == mid }) refreshReactions()
+                }
+                "room_reads" -> if (ev.room == room && ev.userId != me.id) refreshReads()
+                "room_typing" -> if (ev.room == room && ev.userId != me.id) refreshTyping()
+                else -> {}
             }
-            delay(1500)
+        }
+    }
+    // Вернулись в приложение: отмечаем прочитанное и убираем уведомление этой комнаты.
+    LaunchedEffect(room, ChatState.foreground) {
+        if (ChatState.foreground) {
+            ChatNotifier.clear(ctx, room)
+            markRead()
         }
     }
     DisposableEffect(room) {

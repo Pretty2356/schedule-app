@@ -304,7 +304,7 @@ private fun NotificationsPage(ctx: Context) {
             Column(Modifier.weight(1f)) {
                 Text("Новые сообщения", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "Проверка примерно раз в 15 минут, когда приложение закрыто",
+                    "Сразу, пока приложение запущено; когда закрыто — проверка примерно раз в 15 минут",
                     fontSize = 12.sp, color = Color.White.copy(alpha = 0.6f)
                 )
             }
