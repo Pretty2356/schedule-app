@@ -19,7 +19,8 @@ data class Msg(
     val mediaUrl: String = "",
     val mediaType: String = "",
     val replyToId: Long? = null,
-    val replyToBody: String = ""
+    val replyToBody: String = "",
+    val durationMs: Long = 0L
 )
 
 /** SQL, который нужно один раз выполнить в Supabase (SQL Editor). */
@@ -50,8 +51,9 @@ create policy "delete own messages" on public.messages for delete to authenticat
 using (auth.uid() = user_id);
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('chat-media', 'chat-media', false, 52428800,
-  array['image/jpeg','image/png','image/webp','image/gif','video/mp4','video/webm','video/quicktime'])
+  array['image/jpeg','image/png','image/webp','image/gif','video/mp4','video/webm','video/quicktime','audio/mp4'])
 on conflict (id) do update set public = false, file_size_limit = 52428800, allowed_mime_types = excluded.allowed_mime_types;
+alter table public.messages add column if not exists media_duration_ms integer;
 drop policy if exists "chat media upload own folder" on storage.objects;
 drop policy if exists "chat media read authenticated" on storage.objects;
 create policy "chat media upload own folder" on storage.objects for insert to authenticated
@@ -306,7 +308,8 @@ object Api {
     signed,
     mediaType,
     if (o.isNull("reply_to_id")) null else o.optLong("reply_to_id"),
-    o.optString("reply_to_body")
+    o.optString("reply_to_body"),
+    o.optLong("media_duration_ms")
 )
         }
         if (afterId <= 0L) list.reversed() else list
@@ -320,7 +323,8 @@ object Api {
     mediaPath: String = "",
     mediaType: String = "",
     replyToId: Long? = null,
-    replyToBody: String = ""
+    replyToBody: String = "",
+    durationMs: Long = 0L
 ): Result<Boolean> = runCatching {
     val json = JSONObject()
         .put("room", room)
@@ -330,6 +334,7 @@ object Api {
         .put("media_type", if (mediaType.isBlank()) JSONObject.NULL else mediaType)
         .put("reply_to_id", replyToId ?: JSONObject.NULL)
         .put("reply_to_body", if (replyToBody.isBlank()) JSONObject.NULL else replyToBody)
+        .apply { if (durationMs > 0L) put("media_duration_ms", durationMs) }
         .toString()
 
     val (code, text) = call(
@@ -412,6 +417,35 @@ fun deleteMessage(
         val code = conn.responseCode
         if (code !in 200..299) {
             val error = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            throw Exception(errorText(code, error))
+        }
+        path to mime
+    }
+
+    /** Загружает записанное голосовое (.m4a) в chat-media и возвращает путь и тип. */
+    fun uploadVoice(c: Context, room: String, file: java.io.File): Result<Pair<String, String>> = runCatching {
+        val bytes = file.readBytes()
+        if (bytes.size > 50 * 1024 * 1024) throw Exception("Файл больше 50 МБ")
+        val uid = Session.user(c)?.id ?: throw Exception("Сначала войдите в аккаунт")
+        val safeRoom = room.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)
+        val mime = "audio/mp4"
+        val path = "$uid/$safeRoom/${UUID.randomUUID()}.m4a"
+        val conn = URL(base() + "/storage/v1/object/chat-media/" + path.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }).openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.connectTimeout = 20000
+        conn.readTimeout = 60000
+        conn.doOutput = true
+        conn.setRequestProperty("apikey", Settings.serverKey.trim())
+        conn.setRequestProperty("Authorization", "Bearer ${token(c)}")
+        conn.setRequestProperty("Content-Type", mime)
+        conn.setRequestProperty("x-upsert", "false")
+        conn.outputStream.use { it.write(bytes) }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val error = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code == 415 || error.contains("mime", ignoreCase = true)) {
+                throw Exception("Сервер не принимает голосовые. Выполните VOICE_SETUP.sql в Supabase")
+            }
             throw Exception(errorText(code, error))
         }
         path to mime

@@ -224,10 +224,12 @@ private fun Bubble(
                         )
                     }
                 }
-                if (m.body.isNotBlank()) Text(m.body, fontSize = 15.sp)
+                if (m.body.isNotBlank() && !m.mediaType.startsWith("audio/")) Text(m.body, fontSize = 15.sp)
                 if (m.mediaUrl.isNotBlank()) {
                     if (m.mediaType.startsWith("image/")) {
                         RemoteChatImage(m.mediaUrl)
+                    } else if (m.mediaType.startsWith("audio/")) {
+                        VoiceBubble(m)
                     } else {
                         Text(
                             "▶ Видео · открыть",
@@ -420,6 +422,81 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
         }
     }
 
+    // --- голосовые сообщения
+    val recorder = remember { VoiceRecorder(ctx) }
+    var recording by remember { mutableStateOf(false) }
+    var recSeconds by remember { mutableStateOf(0) }
+
+    fun finishRecording(sendIt: Boolean) {
+        if (!recording) return
+        recording = false
+        if (!sendIt) {
+            recorder.cancel()
+            return
+        }
+        val res = recorder.stop()
+        if (res == null) {
+            err = "Слишком короткое сообщение"
+            return
+        }
+        val (file, dur) = res
+        scope.launch {
+            uploading = true
+            err = "Отправляю голосовое…"
+            val up = withContext(Dispatchers.IO) { Api.uploadVoice(ctx, room, file) }
+            up.onSuccess { (path, type) ->
+                val sent = withContext(Dispatchers.IO) {
+                    Api.sendMessage(
+                        ctx, room, me.name, "🎤 Голосовое сообщение", path, type,
+                        replyToId = replyingMessage?.id,
+                        replyToBody = replyingMessage?.body ?: "",
+                        durationMs = dur
+                    )
+                }
+                sent.onFailure { err = it.message ?: "Не удалось отправить голосовое" }
+                sent.onSuccess {
+                    replyingMessage = null
+                    err = ""
+                }
+                pull(true)
+            }.onFailure { err = it.message ?: "Не удалось загрузить голосовое" }
+            file.delete()
+            uploading = false
+        }
+    }
+
+    fun startRecording() {
+        if (recording || uploading) return
+        stopTyping()
+        if (recorder.start()) {
+            VoicePlayer.release()
+            recSeconds = 0
+            recording = true
+        } else {
+            err = "Не удалось начать запись"
+        }
+    }
+
+    val micPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { ok ->
+        if (ok) startRecording() else err = "Нет доступа к микрофону. Разрешите его в настройках приложения"
+    }
+
+    LaunchedEffect(recording) {
+        while (recording) {
+            recSeconds = (recorder.elapsedMs() / 1000).toInt()
+            if (recorder.elapsedMs() >= 300_000L) finishRecording(true) // не дольше 5 минут
+            delay(250)
+        }
+    }
+    DisposableEffect(room) {
+        onDispose {
+            recorder.cancel()
+            VoicePlayer.release()
+        }
+    }
+
     LaunchedEffect(room) {
         var ticks = 0
         while (true) {
@@ -501,7 +578,7 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
                 }
             },
             confirmButton = {
-                if (own) TextButton(onClick = {
+                if (own && !message.mediaType.startsWith("audio/")) TextButton(onClick = {
                     editText = message.body
                     editingMessage = message
                     selectedMessage = null
@@ -655,7 +732,19 @@ if (result) {
         }
     }
 }
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (recording) {
+            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("🔴", fontSize = 14.sp)
+                Text(
+                    "  " + fmtDur(recSeconds * 1000L) + "  Идёт запись…",
+                    modifier = Modifier.weight(1f),
+                    fontSize = 16.sp
+                )
+                GlassButton("✕") { finishRecording(false) }
+                Spacer(Modifier.width(6.dp))
+                GlassButton("➤", accent = true) { finishRecording(true) }
+            }
+        } else Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = text,
                 onValueChange = { new ->
@@ -681,11 +770,22 @@ if (result) {
                 if (!uploading) mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             }
             Spacer(Modifier.width(6.dp))
-            GlassButton("➤", accent = true) {
-                val t = text.trim()
-                if (t.isNotEmpty() && !uploading) {
-                    text = ""
-                    send(t)
+            if (text.isBlank()) {
+                GlassButton("🎤", accent = true) {
+                    if (!uploading) {
+                        val has = androidx.core.content.ContextCompat.checkSelfPermission(
+                            ctx, android.Manifest.permission.RECORD_AUDIO
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        if (has) startRecording() else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+            } else {
+                GlassButton("➤", accent = true) {
+                    val t = text.trim()
+                    if (t.isNotEmpty() && !uploading) {
+                        text = ""
+                        send(t)
+                    }
                 }
             }
         }
