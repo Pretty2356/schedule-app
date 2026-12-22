@@ -1,6 +1,9 @@
 package com.example.schedule
 
 import android.net.Uri
+import android.widget.Toast
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -180,6 +183,19 @@ private fun dateLabel(d: LocalDate): String {
 }
 
 @Composable
+private fun ActionRow(label: String, onClick: () -> Unit) {
+    Text(
+        label,
+        fontSize = 16.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 10.dp)
+    )
+}
+
+@Composable
 private fun DateChip(label: String) {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Text(
@@ -340,6 +356,7 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     var selectedMessage by remember { mutableStateOf<Msg?>(null) }
     var cardFor by remember { mutableStateOf<Msg?>(null) }
     var viewerMsg by remember { mutableStateOf<Msg?>(null) }
+    var forwardMsg by remember { mutableStateOf<Msg?>(null) }
     var replyingMessage by remember { mutableStateOf<Msg?>(null) }
     var editingMessage by remember { mutableStateOf<Msg?>(null) }
     var editText by remember { mutableStateOf("") }
@@ -595,6 +612,48 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
         }
     }
 
+    fun forwardTo(m: Msg, target: String) {
+        forwardMsg = null
+        scope.launch {
+            err = "Пересылаю…"
+            val fwd = "↪ Переслано от "
+            val body = when {
+                m.mediaType.startsWith("audio/") -> m.body
+                m.body.startsWith(fwd) -> m.body
+                m.mediaPath.isNotBlank() ->
+                    fwd + m.name + (if (m.body == "Фото" || m.body == "Видео") "" else "\n" + m.body)
+                else -> fwd + m.name + "\n" + m.body
+            }.take(2000)
+            val r = withContext(Dispatchers.IO) {
+                Api.sendMessage(
+                    ctx, target, me.name, body, m.mediaPath, m.mediaType,
+                    durationMs = m.durationMs
+                )
+            }
+            r.onSuccess {
+                err = ""
+                Toast.makeText(ctx, "Переслано: " + Rooms.title(target), Toast.LENGTH_SHORT).show()
+                if (target == room) pull(false)
+            }.onFailure { err = it.message ?: "Не удалось переслать" }
+        }
+    }
+
+    forwardMsg?.let { fm ->
+        val targets = Rooms.list(ctx)
+        AlertDialog(
+            onDismissRequest = { forwardMsg = null },
+            title = { Text("Переслать в…") },
+            text = {
+                Column {
+                    targets.forEach { r ->
+                        ActionRow(Rooms.title(r)) { forwardTo(fm, r) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { forwardMsg = null }) { Text("Отмена") } }
+        )
+    }
+
     selectedMessage?.let { message ->
         val own = message.userId == me.id
         AlertDialog(
@@ -616,6 +675,20 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
                                     }
                                     .padding(6.dp)
                             )
+                        }
+                    }
+                    Column(Modifier.padding(top = 8.dp)) {
+                        if (message.mediaUrl.isBlank() && message.body.isNotBlank()) {
+                            ActionRow("📋 Копировать") {
+                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("message", message.body))
+                                Toast.makeText(ctx, "Скопировано", Toast.LENGTH_SHORT).show()
+                                selectedMessage = null
+                            }
+                        }
+                        ActionRow("↪ Переслать") {
+                            forwardMsg = message
+                            selectedMessage = null
                         }
                     }
                 }

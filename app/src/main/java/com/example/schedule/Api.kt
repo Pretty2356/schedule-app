@@ -20,7 +20,8 @@ data class Msg(
     val mediaType: String = "",
     val replyToId: Long? = null,
     val replyToBody: String = "",
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val mediaPath: String = ""
 )
 
 /** SQL, который нужно один раз выполнить в Supabase (SQL Editor). */
@@ -349,7 +350,8 @@ object Api {
     mediaType,
     if (o.isNull("reply_to_id")) null else o.optLong("reply_to_id"),
     o.optString("reply_to_body"),
-    o.optLong("media_duration_ms")
+    o.optLong("media_duration_ms"),
+    storedPath
 )
         }
         if (afterId <= 0L) list.reversed() else list
