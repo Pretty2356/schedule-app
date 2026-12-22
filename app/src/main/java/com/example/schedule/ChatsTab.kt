@@ -171,7 +171,8 @@ private fun Bubble(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onReply: () -> Unit,
-    onToggleReaction: (String) -> Unit
+    onToggleReaction: (String) -> Unit,
+    onAvatar: () -> Unit
 ) {
     val accent = Settings.accentPair()
     val bub = Settings.chatBubblePair()
@@ -185,6 +186,10 @@ private fun Bubble(
             Modifier.fillMaxWidth(),
             horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
         ) {
+            if (!mine) {
+                UserAvatar(m.userId, m.name, 34, Modifier.clickable(onClick = onAvatar))
+                Spacer(Modifier.width(6.dp))
+            }
             Column(
                 Modifier
                     .widthIn(max = 290.dp)
@@ -261,7 +266,7 @@ private fun Bubble(
         }
         if (reactions.isNotEmpty()) {
             Row(
-                Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp),
+                Modifier.padding(top = 2.dp, start = if (mine) 4.dp else 44.dp, end = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 reactions.groupBy { it.emoji }.forEach { (emoji, list) ->
@@ -298,6 +303,7 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     var err by remember { mutableStateOf("") }
     var uploading by remember { mutableStateOf(false) }
     var selectedMessage by remember { mutableStateOf<Msg?>(null) }
+    var cardFor by remember { mutableStateOf<Msg?>(null) }
     var replyingMessage by remember { mutableStateOf<Msg?>(null) }
     var editingMessage by remember { mutableStateOf<Msg?>(null) }
     var editText by remember { mutableStateOf("") }
@@ -665,6 +671,8 @@ if (result) {
         )
     }
 
+    cardFor?.let { who -> ProfileCardDialog(who.userId, who.name) { cardFor = null } }
+
     Box(Modifier.fillMaxSize()) {
     ChatBackground(Modifier.fillMaxSize())
     Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
@@ -701,7 +709,8 @@ if (result) {
                     },
                     onLongClick = { selectedMessage = m },
                     onReply = { replyingMessage = m },
-                    onToggleReaction = { emoji -> toggleReaction(m, emoji) }
+                    onToggleReaction = { emoji -> toggleReaction(m, emoji) },
+                    onAvatar = { cardFor = m }
                 )
             }
         }

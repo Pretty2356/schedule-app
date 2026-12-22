@@ -131,6 +131,46 @@ returns table (user_id uuid, name text) language sql stable as $$
 $$;
 grant execute on function public.typing_now(text) to authenticated;
 alter table public.messages replica identity full;
+create table if not exists public.profiles (
+  user_id uuid primary key default auth.uid(),
+  name text not null default '',
+  avatar_path text,
+  bio text not null default '',
+  last_seen timestamptz not null default now()
+);
+alter table public.profiles enable row level security;
+drop policy if exists "read profiles" on public.profiles;
+drop policy if exists "insert own profile" on public.profiles;
+drop policy if exists "update own profile" on public.profiles;
+create policy "read profiles" on public.profiles for select to authenticated using (true);
+create policy "insert own profile" on public.profiles for insert to authenticated
+with check (auth.uid() = user_id);
+create policy "update own profile" on public.profiles for update to authenticated
+using (auth.uid() = user_id) with check (auth.uid() = user_id);
+grant select, insert, update on public.profiles to authenticated;
+create or replace function public.touch_profile(p_name text) returns void language sql as $$
+  insert into public.profiles (user_id, name, last_seen) values (auth.uid(), coalesce(p_name, ''), now())
+  on conflict (user_id) do update
+  set last_seen = now(),
+      name = case when coalesce(p_name, '') = '' then public.profiles.name else p_name end;
+$$;
+grant execute on function public.touch_profile(text) to authenticated;
+create or replace function public.chat_profiles()
+returns table (user_id uuid, name text, avatar_path text, bio text, seconds_ago integer)
+language sql stable as $$
+  select p.user_id, p.name, p.avatar_path, p.bio, extract(epoch from (now() - p.last_seen))::integer
+  from public.profiles p;
+$$;
+grant execute on function public.chat_profiles() to authenticated;
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('avatars', 'avatars', true, 2097152, array['image/jpeg'])
+on conflict (id) do update set public = true, file_size_limit = 2097152, allowed_mime_types = excluded.allowed_mime_types;
+drop policy if exists "avatars upload own folder" on storage.objects;
+drop policy if exists "avatars delete own" on storage.objects;
+create policy "avatars upload own folder" on storage.objects for insert to authenticated
+with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "avatars delete own" on storage.objects for delete to authenticated
+using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
 do $$
 declare t text;
 begin
@@ -606,6 +646,87 @@ fun deleteMessage(
                 val o = arr.getJSONObject(it)
                 Typer(o.getString("user_id"), o.optString("name"))
             }
+        }
+    }
+
+    /** Профили: аватарка, «о себе», время последнего захода («в сети»). */
+    object Profiles {
+        private fun encPath(path: String): String =
+            path.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+
+        /** Публичная ссылка на аватарку (бакет avatars открыт на чтение). */
+        fun publicUrl(path: String): String = base() + "/storage/v1/object/public/avatars/" + encPath(path)
+
+        /** «Я в сети»: создаёт профиль при первом заходе и обновляет время последнего визита и имя. */
+        fun touch(c: Context): Result<Boolean> = runCatching {
+            val name = Session.user(c)?.name ?: ""
+            val body = JSONObject().put("p_name", name).toString()
+            val (code, text) = call("POST", "/rest/v1/rpc/touch_profile", body, token(c))
+            if (code !in 200..299) throw Exception(errorText(code, text))
+            true
+        }
+
+        fun fetchAll(c: Context): Result<List<Profile>> = runCatching {
+            val (code, text) = call("POST", "/rest/v1/rpc/chat_profiles", "{}", token(c))
+            if (code !in 200..299) throw Exception(errorText(code, text))
+            val now = System.currentTimeMillis()
+            val arr = JSONArray(text)
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                Profile(
+                    userId = o.getString("user_id"),
+                    name = o.optString("name"),
+                    avatarPath = if (o.isNull("avatar_path")) "" else o.optString("avatar_path"),
+                    bio = o.optString("bio"),
+                    secondsAgo = o.optLong("seconds_ago"),
+                    fetchedAt = now
+                )
+            }
+        }
+
+        /** Загружает JPEG аватарки в бакет avatars и возвращает путь. */
+        fun uploadAvatar(c: Context, jpeg: ByteArray): Result<String> = runCatching {
+            if (jpeg.size > 2 * 1024 * 1024) throw Exception("Фото слишком большое")
+            val uid = Session.user(c)?.id ?: throw Exception("Сначала войдите в аккаунт")
+            val path = "$uid/${UUID.randomUUID()}.jpg"
+            val conn = URL(base() + "/storage/v1/object/avatars/" + encPath(path)).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 20000
+            conn.readTimeout = 60000
+            conn.doOutput = true
+            conn.setRequestProperty("apikey", Settings.serverKey.trim())
+            conn.setRequestProperty("Authorization", "Bearer ${token(c)}")
+            conn.setRequestProperty("Content-Type", "image/jpeg")
+            conn.setRequestProperty("x-upsert", "false")
+            conn.outputStream.use { it.write(jpeg) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val error = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code == 404 || code == 400 || error.contains("bucket", ignoreCase = true)) {
+                    throw Exception("Сервер не готов к аватаркам. Выполните PROFILE_SETUP.sql в Supabase")
+                }
+                throw Exception(errorText(code, error))
+            }
+            path
+        }
+
+        fun deleteAvatarFile(c: Context, path: String): Result<Boolean> = runCatching {
+            val (code, _) = call("DELETE", "/storage/v1/object/avatars/" + encPath(path), null, token(c))
+            code in 200..299
+        }
+
+        fun setAvatar(c: Context, path: String?): Result<Boolean> =
+            patch(c, JSONObject().put("avatar_path", path ?: JSONObject.NULL))
+
+        fun setBio(c: Context, bio: String): Result<Boolean> =
+            patch(c, JSONObject().put("bio", bio))
+
+        private fun patch(c: Context, json: JSONObject): Result<Boolean> = runCatching {
+            touch(c).getOrThrow() // профиль должен существовать
+            val uid = Session.user(c)?.id ?: throw Exception("Сначала войдите в аккаунт")
+            val (code, text) = call("PATCH", "/rest/v1/profiles?user_id=eq.$uid", json.toString(), token(c), "return=minimal")
+            if (code !in 200..299) throw Exception(errorText(code, text))
+            true
         }
     }
 

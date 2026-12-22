@@ -131,6 +131,15 @@ private fun App(shared: String?) {
         if (user != null && Api.configured()) Realtime.start(ctx) else Realtime.stop()
     }
     LaunchedEffect(openRoom) { ChatState.openRoom = openRoom }
+    // Профили: отмечаем, что я в сети, и подтягиваем аватарки и статусы остальных
+    LaunchedEffect(user?.id, ChatState.foreground) {
+        if (user == null || !Api.configured() || !ChatState.foreground) return@LaunchedEffect
+        while (true) {
+            withContext(Dispatchers.IO) { Api.Profiles.touch(ctx) }
+            ProfileStore.refresh(ctx)
+            delay(30_000L)
+        }
+    }
     LaunchedEffect(user?.id, openRoom) { refreshUnread() }
     LaunchedEffect(user?.id) {
         while (true) {

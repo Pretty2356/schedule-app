@@ -1,5 +1,9 @@
 package com.example.schedule
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
@@ -28,6 +32,23 @@ internal fun ProfileTab(user: User?, onUser: (User?) -> Unit, groupName: String,
     var msg by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var newName by remember(user) { mutableStateOf(user?.name ?: "") }
+    val me = user?.id?.let { ProfileStore.profiles[it] }
+    var bio by remember(me?.bio) { mutableStateOf(me?.bio ?: "") }
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                busy = true
+                msg = "Загружаю фото…"
+                ProfileStore.changeAvatar(ctx, uri)
+                    .onSuccess { msg = "Фото профиля обновлено" }
+                    .onFailure { msg = it.message ?: "Не удалось загрузить фото" }
+                busy = false
+            }
+        }
+    }
+    fun pickAvatar() {
+        if (!busy) avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
 
     Page("Профиль") {
         if (!Api.configured()) {
@@ -111,12 +132,58 @@ internal fun ProfileTab(user: User?, onUser: (User?) -> Unit, groupName: String,
         } else {
             GlassCard(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(user.name)
+                    UserAvatar(user.id, user.name, 84, Modifier.clickable { pickAvatar() })
                     Column(Modifier.padding(start = 16.dp)) {
                         Text(user.name, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                         Text(user.email, fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f))
                         if (groupName.isNotEmpty()) {
                             Text("Группа: $groupName", fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f))
+                        }
+                    }
+                }
+            }
+            GlassCard(Modifier.fillMaxWidth()) {
+                Text("Фото и о себе", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Это увидят другие участники чатов, когда нажмут на вашу аватарку",
+                    Modifier.padding(top = 2.dp), fontSize = 12.sp, color = Color.White.copy(alpha = 0.6f)
+                )
+                Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassButton("Выбрать фото", accent = true) { pickAvatar() }
+                    if (!me?.avatarPath.isNullOrBlank()) {
+                        GlassButton("Убрать фото") {
+                            if (!busy) {
+                                scope.launch {
+                                    busy = true
+                                    ProfileStore.removeAvatar(ctx)
+                                        .onSuccess { msg = "Фото удалено" }
+                                        .onFailure { msg = it.message ?: "Ошибка" }
+                                    busy = false
+                                }
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = bio,
+                    onValueChange = { if (it.length <= 160) bio = it },
+                    label = { Text("О себе") },
+                    minLines = 2,
+                    maxLines = 4,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = fieldColors(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+                )
+                Box(Modifier.padding(top = 12.dp)) {
+                    GlassButton("Сохранить «О себе»") {
+                        if (!busy) {
+                            scope.launch {
+                                busy = true
+                                ProfileStore.saveBio(ctx, bio)
+                                    .onSuccess { msg = "Сохранено" }
+                                    .onFailure { msg = it.message ?: "Ошибка" }
+                                busy = false
+                            }
                         }
                     }
                 }
@@ -140,6 +207,8 @@ internal fun ProfileTab(user: User?, onUser: (User?) -> Unit, groupName: String,
                                 val r = withContext(Dispatchers.IO) { Api.updateName(ctx, n) }
                                 r.onSuccess {
                                     onUser(Session.user(ctx))
+                                    withContext(Dispatchers.IO) { Api.Profiles.touch(ctx) }
+                                    ProfileStore.refresh(ctx)
                                     msg = "Имя сохранено"
                                 }.onFailure { msg = it.message ?: "Ошибка" }
                                 busy = false
