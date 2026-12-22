@@ -174,6 +174,7 @@ private fun Bubble(
     onToggleReaction: (String) -> Unit
 ) {
     val accent = Settings.accentPair()
+    val bub = Settings.chatBubblePair()
     val shape = RoundedCornerShape(
         topStart = 20.dp, topEnd = 20.dp,
         bottomEnd = if (mine) 6.dp else 20.dp,
@@ -189,7 +190,7 @@ private fun Bubble(
                     .widthIn(max = 290.dp)
                     .clip(shape)
                     .background(
-                        if (mine) Brush.linearGradient(listOf(accent.a.copy(alpha = 0.85f), accent.b.copy(alpha = 0.65f)))
+                        if (mine) Brush.linearGradient(listOf(bub.a.copy(alpha = 0.85f), bub.b.copy(alpha = 0.65f)))
                         else Brush.linearGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.08f)))
                     )
                     .border(1.dp, Color.White.copy(alpha = 0.25f), shape)
@@ -252,7 +253,7 @@ private fun Bubble(
                         if (read) "✓✓ прочитано" else "✓ отправлено",
                         fontSize = 10.sp,
                         fontWeight = if (read) FontWeight.Bold else FontWeight.Normal,
-                        color = if (read) accent.a else Color.White.copy(alpha = 0.6f),
+                        color = if (read) Color.White else Color.White.copy(alpha = 0.6f),
                         modifier = Modifier.align(Alignment.End)
                     )
                 }
@@ -664,6 +665,8 @@ if (result) {
         )
     }
 
+    Box(Modifier.fillMaxSize()) {
+    ChatBackground(Modifier.fillMaxSize())
     Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
@@ -789,6 +792,7 @@ if (result) {
                 }
             }
         }
+    }
     }
 }
 

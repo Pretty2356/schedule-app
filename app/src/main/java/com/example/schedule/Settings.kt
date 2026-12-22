@@ -54,6 +54,10 @@ object Settings {
     var serverKey by mutableStateOf("")
     var repo by mutableStateOf("Pretty2356/schedule-app")
     var autoUpdate by mutableStateOf(true)
+    var chatBubble by mutableIntStateOf(-1)          // -1 — цвет приложения, иначе индекс в Accents
+    var chatBg by mutableIntStateOf(0)               // 0 — без фона, 1..N — готовые, CHAT_BG_PHOTO — своё фото
+    var chatBgDim by mutableFloatStateOf(0.35f)
+    var chatBgVersion by mutableIntStateOf(0)
 
     @Synchronized
     fun init(c: Context) {
@@ -72,6 +76,10 @@ object Settings {
         serverKey = (s.getString("serverKey", "") ?: "").ifBlank { BuildConfig.SUPABASE_ANON_KEY }
         repo = s.getString("repo", "Pretty2356/schedule-app") ?: "Pretty2356/schedule-app"
         autoUpdate = s.getBoolean("autoUpdate", true)
+        chatBubble = s.getInt("chatBubble", -1)
+        chatBg = s.getInt("chatBg", 0)
+        chatBgDim = s.getFloat("chatBgDim", 0.35f)
+        chatBgVersion = s.getInt("chatBgVersion", 0)
         loaded = true
     }
 
@@ -87,6 +95,9 @@ object Settings {
     }
 
     fun accentPair(): AccentDef = Accents[accent.coerceIn(0, Accents.lastIndex)]
+    fun chatBubblePair(): AccentDef =
+        if (chatBubble in Accents.indices) Accents[chatBubble] else accentPair()
+
     fun themeDef(): ThemeDef = Themes[theme.coerceIn(0, Themes.lastIndex)]
 
     fun saveTheme(v: Int) { theme = v; put("theme", v) }
@@ -103,4 +114,8 @@ object Settings {
     }
     fun saveRepo(v: String) { repo = v; put("repo", v) }
     fun saveAutoUpdate(v: Boolean) { autoUpdate = v; put("autoUpdate", v) }
+    fun saveChatBubble(v: Int) { chatBubble = v; put("chatBubble", v) }
+    fun saveChatBg(v: Int) { chatBg = v; put("chatBg", v) }
+    fun saveChatBgDim(v: Float) { chatBgDim = v; put("chatBgDim", v) }
+    fun bumpChatBgVersion() { chatBgVersion += 1; put("chatBgVersion", chatBgVersion) }
 }

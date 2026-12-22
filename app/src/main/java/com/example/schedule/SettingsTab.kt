@@ -64,6 +64,7 @@ internal fun SettingsTab(page: Int, setPage: (Int) -> Unit, src: SourceState, up
         4 -> Page("Уведомления", { setPage(0) }) { NotificationsPage(ctx) }
         5 -> Page("Сервер чатов", { setPage(0) }) { ServerPage(ctx) }
         6 -> Page("Обновление", { setPage(0) }) { UpdatePage(upd) }
+        7 -> Page("Оформление чата", { setPage(0) }) { ChatThemePage() }
         else -> Page("Ещё") { MenuPage(setPage, upd.info != null) }
     }
 }
@@ -74,6 +75,7 @@ private fun MenuPage(setPage: (Int) -> Unit, hasUpdate: Boolean) {
         MenuItem("🔗", "Источник расписания", "Ссылка и выбор группы", 1),
         MenuItem("🧩", "Виджеты", "Добавить на рабочий стол", 2),
         MenuItem("🎨", "Оформление", "Тема, цвет, снег, стекло", 3),
+        MenuItem("💬", "Оформление чата", "Цвет сообщений, фон, своё фото", 7),
         MenuItem("🔔", "Уведомления", "Напоминания о парах и чатах", 4),
         MenuItem("☁️", "Сервер чатов", "Подключение Supabase", 5),
         MenuItem("⬆️", "Обновление", if (hasUpdate) "Доступна новая версия!" else "Сборка ${BuildConfig.VERSION_CODE}", 6)
