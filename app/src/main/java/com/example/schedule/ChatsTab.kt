@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -42,8 +43,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.URL
+import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 internal fun openUrl(c: Context, url: String) {
     runCatching {
@@ -159,6 +163,37 @@ internal fun ChatsTab(
 private fun timeOf(iso: String): String = runCatching {
     OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault()).format(timeFmt)
 }.getOrDefault("")
+
+private fun msgDate(iso: String): LocalDate? = runCatching {
+    OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault()).toLocalDate()
+}.getOrNull()
+
+/** «Сегодня», «Вчера», «15 декабря» (с годом, если не текущий). */
+private fun dateLabel(d: LocalDate): String {
+    val today = LocalDate.now()
+    return when {
+        d == today -> "Сегодня"
+        d == today.minusDays(1) -> "Вчера"
+        d.year == today.year -> d.format(DateTimeFormatter.ofPattern("d MMMM", Locale("ru")))
+        else -> d.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))
+    }
+}
+
+@Composable
+private fun DateChip(label: String) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White.copy(alpha = 0.9f),
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(Color.Black.copy(alpha = 0.28f))
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+        )
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -304,6 +339,7 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     var uploading by remember { mutableStateOf(false) }
     var selectedMessage by remember { mutableStateOf<Msg?>(null) }
     var cardFor by remember { mutableStateOf<Msg?>(null) }
+    var viewerMsg by remember { mutableStateOf<Msg?>(null) }
     var replyingMessage by remember { mutableStateOf<Msg?>(null) }
     var editingMessage by remember { mutableStateOf<Msg?>(null) }
     var editText by remember { mutableStateOf("") }
@@ -672,6 +708,7 @@ if (result) {
     }
 
     cardFor?.let { who -> ProfileCardDialog(who.userId, who.name) { cardFor = null } }
+    viewerMsg?.let { v -> PhotoViewerDialog(v.mediaUrl, v.mediaType) { viewerMsg = null } }
 
     Box(Modifier.fillMaxSize()) {
     ChatBackground(Modifier.fillMaxSize())
@@ -693,7 +730,12 @@ if (result) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(msgs.asReversed(), key = { it.id }) { m ->
+            val shownList = msgs.asReversed()
+            itemsIndexed(shownList, key = { _, msg -> msg.id }) { idx, m ->
+                val day = msgDate(m.createdAt)
+                val olderDay = shownList.getOrNull(idx + 1)?.let { msgDate(it.createdAt) }
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (day != null && day != olderDay) DateChip(dateLabel(day))
                 Bubble(
                     m = m,
                     mine = m.userId == me.id,
@@ -701,7 +743,8 @@ if (result) {
                     myUserId = me.id,
                     othersMaxReadId = reads.filter { it.userId != me.id }.maxOfOrNull { it.lastReadId } ?: 0L,
                     onClick = {
-                        if (m.mediaUrl.isNotBlank()) openUrl(ctx, m.mediaUrl)
+                        if (m.mediaUrl.isNotBlank() && m.mediaType.startsWith("image/")) viewerMsg = m
+                        else if (m.mediaUrl.isNotBlank() && !m.mediaType.startsWith("audio/")) openUrl(ctx, m.mediaUrl)
                         else {
                             val link = Regex("https?://\\S+").find(m.body)
                             if (link != null) openUrl(ctx, link.value)
@@ -712,6 +755,7 @@ if (result) {
                     onToggleReaction = { emoji -> toggleReaction(m, emoji) },
                     onAvatar = { cardFor = m }
                 )
+                }
             }
         }
         if (typers.isNotEmpty()) {
