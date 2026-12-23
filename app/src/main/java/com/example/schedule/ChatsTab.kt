@@ -357,6 +357,8 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     var cardFor by remember { mutableStateOf<Msg?>(null) }
     var viewerMsg by remember { mutableStateOf<Msg?>(null) }
     var forwardMsg by remember { mutableStateOf<Msg?>(null) }
+    var pin by remember(room) { mutableStateOf<Pin?>(null) }
+    var pinOpen by remember { mutableStateOf(false) }
     var replyingMessage by remember { mutableStateOf<Msg?>(null) }
     var editingMessage by remember { mutableStateOf<Msg?>(null) }
     var editText by remember { mutableStateOf("") }
@@ -421,6 +423,29 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
             typers = others
             // человек перестал печатать — скорее всего, его сообщение уже отправлено: подтянем сразу
             if (someoneStopped) pull(false)
+        }
+    }
+
+    suspend fun refreshPin() {
+        withContext(Dispatchers.IO) { Api.Pins.fetch(ctx, room) }.onSuccess { pin = it }
+    }
+
+    fun previewOf(m: Msg): String = when {
+        m.mediaType.startsWith("audio/") -> "🎤 Голосовое сообщение"
+        m.mediaType.startsWith("image/") -> "📷 Фото"
+        m.mediaType.startsWith("video/") -> "🎥 Видео"
+        else -> m.body
+    }.replace("\n", " ").take(200)
+
+    fun togglePin(m: Msg) {
+        val unpinIt = pin?.messageId == m.id
+        scope.launch {
+            val r = withContext(Dispatchers.IO) {
+                if (unpinIt) Api.Pins.unpin(ctx, room)
+                else Api.Pins.pin(ctx, room, m.id, m.name, previewOf(m))
+            }
+            r.onFailure { err = it.message ?: "Не удалось закрепить сообщение" }
+            refreshPin()
         }
     }
 
@@ -576,6 +601,13 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
             delay(if (Realtime.connected.value) 3000L else 1500L)
         }
     }
+    // Закреплённое сообщение: проверяем раз в несколько секунд
+    LaunchedEffect(room) {
+        while (true) {
+            refreshPin()
+            delay(5000L)
+        }
+    }
     // Мгновенные обновления через Realtime.
     val rtOn by Realtime.connected.collectAsState()
     LaunchedEffect(rtOn) { if (rtOn) pull(true) } // после (пере)подключения догоняем пропущенное
@@ -638,6 +670,17 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
         }
     }
 
+    if (pinOpen) {
+        pin?.let { p ->
+            AlertDialog(
+                onDismissRequest = { pinOpen = false },
+                title = { Text("📌 " + p.author) },
+                text = { Text(p.preview) },
+                confirmButton = { TextButton(onClick = { pinOpen = false }) { Text("Закрыть") } }
+            )
+        }
+    }
+
     forwardMsg?.let { fm ->
         val targets = Rooms.list(ctx)
         AlertDialog(
@@ -688,6 +731,10 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
                         }
                         ActionRow("↪ Переслать") {
                             forwardMsg = message
+                            selectedMessage = null
+                        }
+                        ActionRow(if (pin?.messageId == message.id) "📌 Открепить" else "📌 Закрепить") {
+                            togglePin(message)
                             selectedMessage = null
                         }
                     }
@@ -795,6 +842,21 @@ if (result) {
         }
         if (err.isNotEmpty()) {
             Text(err, fontSize = 12.sp, color = Color(0xFFFFB4B4), modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        }
+        pin?.let { p ->
+            PinnedBanner(
+                p,
+                onClick = {
+                    val idx = msgs.asReversed().indexOfFirst { it.id == p.messageId }
+                    if (idx >= 0) scope.launch { listState.animateScrollToItem(idx) } else pinOpen = true
+                },
+                onUnpin = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { Api.Pins.unpin(ctx, room) }
+                        refreshPin()
+                    }
+                }
+            )
         }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),

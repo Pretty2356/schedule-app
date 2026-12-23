@@ -163,6 +163,24 @@ language sql stable as $$
   from public.profiles p;
 $$;
 grant execute on function public.chat_profiles() to authenticated;
+create table if not exists public.room_pins (
+  room text primary key,
+  message_id bigint not null,
+  author text not null default '',
+  preview text not null default '',
+  pinned_by uuid default auth.uid(),
+  pinned_at timestamptz not null default now()
+);
+alter table public.room_pins enable row level security;
+drop policy if exists "read pins" on public.room_pins;
+drop policy if exists "insert pins" on public.room_pins;
+drop policy if exists "update pins" on public.room_pins;
+drop policy if exists "delete pins" on public.room_pins;
+create policy "read pins" on public.room_pins for select to authenticated using (true);
+create policy "insert pins" on public.room_pins for insert to authenticated with check (true);
+create policy "update pins" on public.room_pins for update to authenticated using (true) with check (true);
+create policy "delete pins" on public.room_pins for delete to authenticated using (true);
+grant select, insert, update, delete on public.room_pins to authenticated;
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('avatars', 'avatars', true, 2097152, array['image/jpeg'])
 on conflict (id) do update set public = true, file_size_limit = 2097152, allowed_mime_types = excluded.allowed_mime_types;
@@ -728,6 +746,46 @@ fun deleteMessage(
             val uid = Session.user(c)?.id ?: throw Exception("Сначала войдите в аккаунт")
             val (code, text) = call("PATCH", "/rest/v1/profiles?user_id=eq.$uid", json.toString(), token(c), "return=minimal")
             if (code !in 200..299) throw Exception(errorText(code, text))
+            true
+        }
+    }
+
+    /** Закреплённое сообщение комнаты (одно на комнату; закреплять и откреплять может любой участник). */
+    object Pins {
+        private fun enc(room: String) = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
+
+        private fun pinError(code: Int, text: String): String =
+            if (text.contains("room_pins")) "Выполните PINS_SETUP.sql в Supabase" else errorText(code, text)
+
+        fun fetch(c: Context, room: String): Result<Pin?> = runCatching {
+            val (code, text) = call(
+                "GET", "/rest/v1/room_pins?room=eq.${enc(room)}&select=message_id,author,preview&limit=1",
+                null, token(c)
+            )
+            if (code !in 200..299) throw Exception(pinError(code, text))
+            val arr = JSONArray(text)
+            if (arr.length() == 0) null
+            else arr.getJSONObject(0).let { Pin(it.getLong("message_id"), it.optString("author"), it.optString("preview")) }
+        }
+
+        fun pin(c: Context, room: String, messageId: Long, author: String, preview: String): Result<Boolean> = runCatching {
+            val body = JSONObject()
+                .put("room", room)
+                .put("message_id", messageId)
+                .put("author", author)
+                .put("preview", preview)
+                .toString()
+            val (code, text) = call(
+                "POST", "/rest/v1/room_pins?on_conflict=room", body, token(c),
+                "return=minimal,resolution=merge-duplicates"
+            )
+            if (code !in 200..299) throw Exception(pinError(code, text))
+            true
+        }
+
+        fun unpin(c: Context, room: String): Result<Boolean> = runCatching {
+            val (code, text) = call("DELETE", "/rest/v1/room_pins?room=eq.${enc(room)}", null, token(c), "return=minimal")
+            if (code !in 200..299) throw Exception(pinError(code, text))
             true
         }
     }
