@@ -137,6 +137,7 @@ private fun App(shared: String?) {
         while (true) {
             withContext(Dispatchers.IO) { Api.Profiles.touch(ctx) }
             ProfileStore.refresh(ctx)
+            Dm.syncFromServer(ctx)
             delay(30_000L)
         }
     }

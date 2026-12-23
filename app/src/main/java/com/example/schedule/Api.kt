@@ -251,6 +251,66 @@ begin
   end loop;
 end;
 $$;
+-- доступ к комнате: личные чаты (dm:<id1>:<id2>) видят только двое участников
+create or replace function public.can_access_room(r text) returns boolean language sql stable as $$
+  select r not like 'dm:%' or auth.uid()::text in (split_part(r, ':', 2), split_part(r, ':', 3));
+$$;
+grant execute on function public.can_access_room(text) to authenticated;
+create table if not exists public.dm_rooms (
+  room text primary key,
+  user_a uuid not null,
+  user_b uuid not null,
+  created_at timestamptz not null default now()
+);
+alter table public.dm_rooms enable row level security;
+drop policy if exists "read own dm rooms" on public.dm_rooms;
+drop policy if exists "create own dm room" on public.dm_rooms;
+create policy "read own dm rooms" on public.dm_rooms for select to authenticated
+using (auth.uid() in (user_a, user_b));
+create policy "create own dm room" on public.dm_rooms for insert to authenticated
+with check (
+  auth.uid() in (user_a, user_b)
+  and split_part(room, ':', 1) = 'dm'
+  and split_part(room, ':', 2) in (user_a::text, user_b::text)
+  and split_part(room, ':', 3) in (user_a::text, user_b::text)
+);
+grant select, insert on public.dm_rooms to authenticated;
+drop policy if exists "read messages" on public.messages;
+drop policy if exists "write messages" on public.messages;
+create policy "read messages" on public.messages for select to authenticated
+using (public.can_access_room(room));
+create policy "write messages" on public.messages for insert to authenticated
+with check (auth.uid() = user_id and public.can_access_room(room));
+drop policy if exists "read room reads" on public.room_reads;
+create policy "read room reads" on public.room_reads for select to authenticated
+using (public.can_access_room(room));
+drop policy if exists "read typing" on public.room_typing;
+create policy "read typing" on public.room_typing for select to authenticated
+using (public.can_access_room(room));
+do $$
+begin
+  if to_regclass('public.room_pins') is not null then
+    drop policy if exists "read pins" on public.room_pins;
+    drop policy if exists "insert pins" on public.room_pins;
+    drop policy if exists "update pins" on public.room_pins;
+    drop policy if exists "delete pins" on public.room_pins;
+    create policy "read pins" on public.room_pins for select to authenticated using (public.can_access_room(room));
+    create policy "insert pins" on public.room_pins for insert to authenticated with check (public.can_access_room(room));
+    create policy "update pins" on public.room_pins for update to authenticated
+    using (public.can_access_room(room)) with check (public.can_access_room(room));
+    create policy "delete pins" on public.room_pins for delete to authenticated using (public.can_access_room(room));
+  end if;
+  if to_regclass('public.polls') is not null then
+    drop policy if exists "read polls" on public.polls;
+    drop policy if exists "create polls" on public.polls;
+    create policy "read polls" on public.polls for select to authenticated using (public.can_access_room(room));
+    create policy "create polls" on public.polls for insert to authenticated
+    with check (auth.uid() = created_by and public.can_access_room(room));
+  end if;
+end;
+$$;
+-- события удаления Realtime не проверяют права, поэтому не отдаём в них текст сообщений
+alter table public.messages replica identity default;
 """.trimIndent()
 
 /** Вход, токены и данные профиля. */
@@ -803,6 +863,26 @@ fun deleteMessage(
         }
     }
 
+    /** Личные чаты: запись о комнате нужна, чтобы собеседник увидел чат у себя в списке. */
+    object DmRooms {
+        fun ensure(c: Context, room: String, me: String, other: String): Result<Boolean> = runCatching {
+            val body = JSONObject().put("room", room).put("user_a", me).put("user_b", other).toString()
+            val (code, text) = call(
+                "POST", "/rest/v1/dm_rooms?on_conflict=room", body, token(c),
+                "return=minimal,resolution=ignore-duplicates"
+            )
+            if (code !in 200..299) throw Exception(errorText(code, text))
+            true
+        }
+
+        fun fetchRooms(c: Context): Result<List<String>> = runCatching {
+            val (code, text) = call("GET", "/rest/v1/dm_rooms?select=room&limit=500", null, token(c))
+            if (code !in 200..299) throw Exception(errorText(code, text))
+            val arr = JSONArray(text)
+            (0 until arr.length()).map { arr.getJSONObject(it).getString("room") }
+        }
+    }
+
     /** Опросы: создание, результаты и голосование (повторное нажатие на свой вариант снимает голос). */
     object Polls {
         private fun pollError(code: Int, text: String): String =
@@ -969,6 +1049,7 @@ object Rooms {
         val g = Store.group(c).ifBlank { availableGroups(c).firstOrNull() ?: "" }
         if (g.isNotBlank()) out += "group:$g"
         out += (sp(c).getString("custom", "") ?: "").split('\n').filter { it.isNotBlank() }
+        out += Dm.rooms(c)
         return out.distinct()
     }
 
@@ -995,6 +1076,7 @@ object Rooms {
         room == "general" -> "🌐 Общий чат"
         room.startsWith("group:") -> "👥 Группа ${room.removePrefix("group:")}"
         room.startsWith("room:") -> "💬 ${room.removePrefix("room:")}"
+        room.startsWith("dm:") -> Dm.title(room)
         else -> room
     }
 }

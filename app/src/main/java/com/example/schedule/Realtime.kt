@@ -254,7 +254,10 @@ object ChatNotifier {
         val room = ev.room ?: return
         if (ev.userId == null || ev.userId == me.id) return
         // Realtime присылает сообщения всех комнат — берём только те, что есть у этого пользователя
-        if (room !in Rooms.list(c)) return
+        // (личные чаты приходят только участникам: это гарантирует база)
+        val isDm = room.startsWith("dm:")
+        if (!isDm && room !in Rooms.list(c)) return
+        if (isDm) Dm.remember(c, room, rec.optString("name"))
         // комната открыта прямо сейчас — уведомление не нужно
         if (ChatState.foreground && ChatState.openRoom == room) return
 

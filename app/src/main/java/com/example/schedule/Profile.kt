@@ -11,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -194,13 +195,28 @@ internal fun UserAvatar(userId: String?, name: String, size: Int = 36, modifier:
 
 /** Карточка профиля по нажатию на аватарку в чате. */
 @Composable
-internal fun ProfileCardDialog(userId: String, fallbackName: String, onDismiss: () -> Unit) {
+internal fun ProfileCardDialog(
+    userId: String,
+    fallbackName: String,
+    onMessage: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
     val p = ProfileStore.profiles[userId]
     val name = p?.name?.ifBlank { null } ?: fallbackName
     val online = p != null && ProfileStore.isOnline(p)
     AlertDialog(
         onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
+        confirmButton = {
+            Row {
+                if (onMessage != null) {
+                    TextButton(onClick = {
+                        onDismiss()
+                        onMessage()
+                    }) { Text("✉️ Написать") }
+                }
+                TextButton(onClick = onDismiss) { Text("Закрыть") }
+            }
+        },
         text = {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 UserAvatar(userId, name, 96)

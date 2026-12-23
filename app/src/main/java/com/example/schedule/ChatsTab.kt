@@ -82,10 +82,11 @@ internal fun ChatsTab(
 ) {
     val ctx = LocalContext.current
     BackHandler(enabled = room != null) { onRoom(null) }
-    var rooms by remember { mutableStateOf(Rooms.list(ctx)) }
+    var rooms by remember(Dm.version) { mutableStateOf(Rooms.list(ctx)) }
     var newRoom by remember { mutableStateOf("") }
+    var dmPicker by remember { mutableStateOf(false) }
     if (room != null && user != null && Api.configured()) {
-        ChatScreen(room, user) { onRoom(null) }
+        key(room) { ChatScreen(room, user, { onRoom(it) }) { onRoom(null) } }
     } else {
         Page("Чаты") {
             if (!Api.configured()) {
@@ -133,6 +134,25 @@ internal fun ChatsTab(
                             } else Text("›", fontSize = 22.sp)
                         }
                     }
+                }
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Text("Личные сообщения", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Напишите человеку напрямую. Такую переписку видите только вы двое.",
+                        Modifier.padding(top = 4.dp, bottom = 10.dp),
+                        fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f)
+                    )
+                    GlassButton("✉️ Новый личный чат") { dmPicker = true }
+                }
+                if (dmPicker) {
+                    DmPickerDialog(
+                        meId = user.id,
+                        onPick = { p ->
+                            dmPicker = false
+                            onRoom(Dm.open(ctx, user.id, p.userId, p.name))
+                        },
+                        onDismiss = { dmPicker = false }
+                    )
                 }
                 GlassCard(Modifier.fillMaxWidth()) {
                     Text("Своя комната", fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -349,7 +369,7 @@ private fun Bubble(
 }
 
 @Composable
-private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
+private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var msgs by remember(room) { mutableStateOf(listOf<Msg>()) }
@@ -887,7 +907,14 @@ if (result) {
         )
     }
 
-    cardFor?.let { who -> ProfileCardDialog(who.userId, who.name) { cardFor = null } }
+    cardFor?.let { who ->
+        ProfileCardDialog(
+            who.userId, who.name,
+            onMessage = if (who.userId != me.id) {
+                { onOpenRoom(Dm.open(ctx, me.id, who.userId, who.name)) }
+            } else null
+        ) { cardFor = null }
+    }
     viewerMsg?.let { v -> PhotoViewerDialog(v.mediaUrl, v.mediaType) { viewerMsg = null } }
 
     Box(Modifier.fillMaxSize()) {
