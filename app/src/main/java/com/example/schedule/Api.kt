@@ -21,7 +21,8 @@ data class Msg(
     val replyToId: Long? = null,
     val replyToBody: String = "",
     val durationMs: Long = 0L,
-    val mediaPath: String = ""
+    val mediaPath: String = "",
+    val pollId: Long = 0L
 )
 
 /** SQL, который нужно один раз выполнить в Supabase (SQL Editor). */
@@ -181,6 +182,55 @@ create policy "insert pins" on public.room_pins for insert to authenticated with
 create policy "update pins" on public.room_pins for update to authenticated using (true) with check (true);
 create policy "delete pins" on public.room_pins for delete to authenticated using (true);
 grant select, insert, update, delete on public.room_pins to authenticated;
+alter table public.messages add column if not exists poll_id bigint;
+create table if not exists public.polls (
+  id bigint generated always as identity primary key,
+  room text not null,
+  question text not null,
+  options jsonb not null,
+  multi boolean not null default false,
+  created_by uuid default auth.uid(),
+  created_at timestamptz not null default now()
+);
+create table if not exists public.poll_votes (
+  poll_id bigint not null references public.polls(id) on delete cascade,
+  user_id uuid not null default auth.uid(),
+  option_idx integer not null,
+  primary key (poll_id, user_id, option_idx)
+);
+alter table public.polls enable row level security;
+alter table public.poll_votes enable row level security;
+drop policy if exists "read polls" on public.polls;
+drop policy if exists "create polls" on public.polls;
+drop policy if exists "read votes" on public.poll_votes;
+drop policy if exists "insert own vote" on public.poll_votes;
+drop policy if exists "delete own vote" on public.poll_votes;
+create policy "read polls" on public.polls for select to authenticated using (true);
+create policy "create polls" on public.polls for insert to authenticated with check (auth.uid() = created_by);
+create policy "read votes" on public.poll_votes for select to authenticated using (true);
+create policy "insert own vote" on public.poll_votes for insert to authenticated with check (auth.uid() = user_id);
+create policy "delete own vote" on public.poll_votes for delete to authenticated using (auth.uid() = user_id);
+grant select, insert on public.polls to authenticated;
+grant select, insert, delete on public.poll_votes to authenticated;
+create or replace function public.vote_poll(p_poll bigint, p_option integer) returns void language plpgsql as $$
+declare
+  is_multi boolean;
+  n integer;
+begin
+  select multi, jsonb_array_length(options) into is_multi, n from public.polls where id = p_poll;
+  if n is null then raise exception 'poll not found'; end if;
+  if p_option < 0 or p_option >= n then raise exception 'bad option'; end if;
+  if exists (select 1 from public.poll_votes where poll_id = p_poll and user_id = auth.uid() and option_idx = p_option) then
+    delete from public.poll_votes where poll_id = p_poll and user_id = auth.uid() and option_idx = p_option;
+  else
+    if not is_multi then
+      delete from public.poll_votes where poll_id = p_poll and user_id = auth.uid();
+    end if;
+    insert into public.poll_votes (poll_id, option_idx) values (p_poll, p_option);
+  end if;
+end;
+$$;
+grant execute on function public.vote_poll(bigint, integer) to authenticated;
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('avatars', 'avatars', true, 2097152, array['image/jpeg'])
 on conflict (id) do update set public = true, file_size_limit = 2097152, allowed_mime_types = excluded.allowed_mime_types;
@@ -369,7 +419,8 @@ object Api {
     if (o.isNull("reply_to_id")) null else o.optLong("reply_to_id"),
     o.optString("reply_to_body"),
     o.optLong("media_duration_ms"),
-    storedPath
+    storedPath,
+    o.optLong("poll_id")
 )
         }
         if (afterId <= 0L) list.reversed() else list
@@ -384,7 +435,8 @@ object Api {
     mediaType: String = "",
     replyToId: Long? = null,
     replyToBody: String = "",
-    durationMs: Long = 0L
+    durationMs: Long = 0L,
+    pollId: Long = 0L
 ): Result<Boolean> = runCatching {
     val json = JSONObject()
         .put("room", room)
@@ -395,6 +447,7 @@ object Api {
         .put("reply_to_id", replyToId ?: JSONObject.NULL)
         .put("reply_to_body", if (replyToBody.isBlank()) JSONObject.NULL else replyToBody)
         .apply { if (durationMs > 0L) put("media_duration_ms", durationMs) }
+        .apply { if (pollId > 0L) put("poll_id", pollId) }
         .toString()
 
     val (code, text) = call(
@@ -746,6 +799,72 @@ fun deleteMessage(
             val uid = Session.user(c)?.id ?: throw Exception("Сначала войдите в аккаунт")
             val (code, text) = call("PATCH", "/rest/v1/profiles?user_id=eq.$uid", json.toString(), token(c), "return=minimal")
             if (code !in 200..299) throw Exception(errorText(code, text))
+            true
+        }
+    }
+
+    /** Опросы: создание, результаты и голосование (повторное нажатие на свой вариант снимает голос). */
+    object Polls {
+        private fun pollError(code: Int, text: String): String =
+            if (text.contains("poll", ignoreCase = true)) "Выполните POLLS_SETUP.sql в Supabase" else errorText(code, text)
+
+        /** Создаёт опрос и отправляет в комнату сообщение с ним. */
+        fun create(
+            c: Context, room: String, name: String,
+            question: String, options: List<String>, multi: Boolean
+        ): Result<Boolean> = runCatching {
+            val body = JSONObject()
+                .put("room", room)
+                .put("question", question)
+                .put("options", JSONArray(options))
+                .put("multi", multi)
+                .toString()
+            val (code, text) = call("POST", "/rest/v1/polls", body, token(c), "return=representation")
+            if (code !in 200..299) throw Exception(pollError(code, text))
+            val id = JSONArray(text).getJSONObject(0).getLong("id")
+            sendMessage(c, room, name, "📊 $question", pollId = id)
+                .getOrElse { throw Exception(pollError(0, it.message.orEmpty())) }
+            true
+        }
+
+        fun fetch(c: Context, ids: List<Long>): Result<Map<Long, PollData>> = runCatching {
+            if (ids.isEmpty()) return@runCatching emptyMap<Long, PollData>()
+            val uid = Session.user(c)?.id.orEmpty()
+            val tk = token(c)
+            val list = ids.distinct().joinToString(",")
+            val (code, text) = call("GET", "/rest/v1/polls?id=in.($list)&select=id,question,options,multi", null, tk)
+            if (code !in 200..299) throw Exception(pollError(code, text))
+            val (code2, text2) = call("GET", "/rest/v1/poll_votes?poll_id=in.($list)&select=poll_id,user_id,option_idx&limit=5000", null, tk)
+            if (code2 !in 200..299) throw Exception(pollError(code2, text2))
+            val votes = JSONArray(text2)
+            val out = HashMap<Long, PollData>()
+            val arr = JSONArray(text)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val id = o.getLong("id")
+                val optsJson = o.getJSONArray("options")
+                val options = (0 until optsJson.length()).map { optsJson.getString(it) }
+                val counts = IntArray(options.size)
+                val voters = HashSet<String>()
+                val mine = HashSet<Int>()
+                for (j in 0 until votes.length()) {
+                    val v = votes.getJSONObject(j)
+                    if (v.getLong("poll_id") != id) continue
+                    val idx = v.getInt("option_idx")
+                    if (idx in counts.indices) counts[idx]++
+                    val who = v.getString("user_id")
+                    voters.add(who)
+                    if (who == uid) mine.add(idx)
+                }
+                out[id] = PollData(id, o.getString("question"), options, o.optBoolean("multi"), counts.toList(), voters.size, mine)
+            }
+            out
+        }
+
+        fun vote(c: Context, pollId: Long, option: Int): Result<Boolean> = runCatching {
+            val body = JSONObject().put("p_poll", pollId).put("p_option", option).toString()
+            val (code, text) = call("POST", "/rest/v1/rpc/vote_poll", body, token(c))
+            if (code !in 200..299) throw Exception(pollError(code, text))
             true
         }
     }

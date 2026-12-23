@@ -223,7 +223,9 @@ private fun Bubble(
     onLongClick: () -> Unit,
     onReply: () -> Unit,
     onToggleReaction: (String) -> Unit,
-    onAvatar: () -> Unit
+    onAvatar: () -> Unit,
+    poll: PollData? = null,
+    onVote: (Int) -> Unit = {}
 ) {
     val accent = Settings.accentPair()
     val bub = Settings.chatBubblePair()
@@ -281,7 +283,8 @@ private fun Bubble(
                         )
                     }
                 }
-                if (m.body.isNotBlank() && !m.mediaType.startsWith("audio/")) Text(m.body, fontSize = 15.sp)
+                if (m.pollId > 0L) PollBubble(m, poll, onVote)
+                else if (m.body.isNotBlank() && !m.mediaType.startsWith("audio/")) Text(m.body, fontSize = 15.sp)
                 if (m.mediaUrl.isNotBlank()) {
                     if (m.mediaType.startsWith("image/")) {
                         RemoteChatImage(m.mediaUrl)
@@ -359,6 +362,9 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     var forwardMsg by remember { mutableStateOf<Msg?>(null) }
     var pin by remember(room) { mutableStateOf<Pin?>(null) }
     var pinOpen by remember { mutableStateOf(false) }
+    var polls by remember(room) { mutableStateOf<Map<Long, PollData>>(emptyMap()) }
+    var attachMenu by remember { mutableStateOf(false) }
+    var pollDialog by remember { mutableStateOf(false) }
     var replyingMessage by remember { mutableStateOf<Msg?>(null) }
     var editingMessage by remember { mutableStateOf<Msg?>(null) }
     var editText by remember { mutableStateOf("") }
@@ -387,6 +393,20 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
         }.onFailure { }
     }
 
+    suspend fun refreshPolls() {
+        val ids = msgs.filter { it.pollId > 0L }.map { it.pollId }
+        if (ids.isEmpty()) return
+        withContext(Dispatchers.IO) { Api.Polls.fetch(ctx, ids) }.onSuccess { polls = it }
+    }
+
+    fun vote(pollId: Long, option: Int) {
+        scope.launch {
+            withContext(Dispatchers.IO) { Api.Polls.vote(ctx, pollId, option) }
+                .onFailure { err = it.message ?: "Не удалось проголосовать" }
+            refreshPolls()
+        }
+    }
+
     /** Отмечаем «прочитано» только когда приложение на экране, иначе статус был бы ложным. */
     suspend fun markRead() {
         if (!ChatState.foreground) return
@@ -412,6 +432,7 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
             }
             refreshReactions()
             refreshReads()
+            refreshPolls()
             markRead()
         }.onFailure { err = it.message ?: "Ошибка сети" }
     }
@@ -605,6 +626,7 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
     LaunchedEffect(room) {
         while (true) {
             refreshPin()
+            refreshPolls()
             delay(5000L)
         }
     }
@@ -668,6 +690,44 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
                 if (target == room) pull(false)
             }.onFailure { err = it.message ?: "Не удалось переслать" }
         }
+    }
+
+    if (attachMenu) {
+        AlertDialog(
+            onDismissRequest = { attachMenu = false },
+            title = { Text("Прикрепить") },
+            text = {
+                Column {
+                    ActionRow("📷 Фото или видео") {
+                        attachMenu = false
+                        mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    }
+                    ActionRow("📊 Опрос") {
+                        attachMenu = false
+                        pollDialog = true
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { attachMenu = false }) { Text("Отмена") } }
+        )
+    }
+
+    if (pollDialog) {
+        PollCreateDialog(
+            onDismiss = { pollDialog = false },
+            onCreate = { question, options, multi ->
+                pollDialog = false
+                scope.launch {
+                    err = "Создаю опрос…"
+                    withContext(Dispatchers.IO) { Api.Polls.create(ctx, room, me.name, question, options, multi) }
+                        .onSuccess {
+                            err = ""
+                            pull(false)
+                        }
+                        .onFailure { err = it.message ?: "Не удалось создать опрос" }
+                }
+            }
+        )
     }
 
     if (pinOpen) {
@@ -741,7 +801,7 @@ private fun ChatScreen(room: String, me: User, onBack: () -> Unit) {
                 }
             },
             confirmButton = {
-                if (own && !message.mediaType.startsWith("audio/")) TextButton(onClick = {
+                if (own && !message.mediaType.startsWith("audio/") && message.pollId == 0L) TextButton(onClick = {
                     editText = message.body
                     editingMessage = message
                     selectedMessage = null
@@ -888,7 +948,9 @@ if (result) {
                     onLongClick = { selectedMessage = m },
                     onReply = { replyingMessage = m },
                     onToggleReaction = { emoji -> toggleReaction(m, emoji) },
-                    onAvatar = { cardFor = m }
+                    onAvatar = { cardFor = m },
+                    poll = polls[m.pollId],
+                    onVote = { option -> vote(m.pollId, option) }
                 )
                 }
             }
@@ -958,7 +1020,7 @@ if (result) {
             )
             Spacer(Modifier.width(6.dp))
             GlassButton(if (uploading) "…" else "＋") {
-                if (!uploading) mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                if (!uploading) attachMenu = true
             }
             Spacer(Modifier.width(6.dp))
             if (text.isBlank()) {
