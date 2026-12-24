@@ -163,6 +163,7 @@ private fun App(shared: String?) {
     // Открытая комната считается прочитанной — без мигания бейджа
     val shownUnread = if (openRoom != null) unread + (openRoom to 0) else unread
     val chatBadge = shownUnread.values.sum()
+    LessonShare.request?.let { l -> LessonSendDialog(l) { LessonShare.request = null } }
 
     // --- обновление приложения
     var update by remember { mutableStateOf<Updater.Info?>(null) }
@@ -447,6 +448,13 @@ private fun LessonRow(l: Lesson, dim: Boolean = false) {
         Column(Modifier.weight(1f)) {
             Text(l.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             if (sub.isNotEmpty()) Text(sub, fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
+        }
+        val shareCtx = LocalContext.current
+        if (Api.configured() && Session.user(shareCtx) != null) {
+            Text(
+                "📤", fontSize = 18.sp,
+                modifier = Modifier.clickable { LessonShare.request = l }.padding(8.dp)
+            )
         }
     }
 }

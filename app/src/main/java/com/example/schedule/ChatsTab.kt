@@ -304,6 +304,7 @@ private fun Bubble(
                     }
                 }
                 if (m.pollId > 0L) PollBubble(m, poll, onVote)
+                else if (m.mediaType == "lesson") LessonCardBubble(m.body)
                 else if (m.body.isNotBlank() && !m.mediaType.startsWith("audio/")) Text(m.body, fontSize = 15.sp)
                 if (m.mediaUrl.isNotBlank()) {
                     if (m.mediaType.startsWith("image/")) {
@@ -384,6 +385,7 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
     var pinOpen by remember { mutableStateOf(false) }
     var polls by remember(room) { mutableStateOf<Map<Long, PollData>>(emptyMap()) }
     var attachMenu by remember { mutableStateOf(false) }
+    var lessonPicker by remember { mutableStateOf(false) }
     var pollDialog by remember { mutableStateOf(false) }
     var replyingMessage by remember { mutableStateOf<Msg?>(null) }
     var editingMessage by remember { mutableStateOf<Msg?>(null) }
@@ -722,6 +724,10 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
                         attachMenu = false
                         mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                     }
+                    ActionRow("📚 Пара из расписания") {
+                        attachMenu = false
+                        lessonPicker = true
+                    }
                     ActionRow("📊 Опрос") {
                         attachMenu = false
                         pollDialog = true
@@ -729,6 +735,26 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
                 }
             },
             confirmButton = { TextButton(onClick = { attachMenu = false }) { Text("Отмена") } }
+        )
+    }
+
+    if (lessonPicker) {
+        LessonPickerDialog(
+            onPick = { l ->
+                lessonPicker = false
+                scope.launch {
+                    err = "Отправляю…"
+                    withContext(Dispatchers.IO) {
+                        Api.sendMessage(ctx, room, me.name, lessonCardText(l), mediaType = "lesson")
+                    }
+                        .onSuccess {
+                            err = ""
+                            pull(false)
+                        }
+                        .onFailure { err = it.message ?: "Не удалось отправить пару" }
+                }
+            },
+            onDismiss = { lessonPicker = false }
         )
     }
 
@@ -821,7 +847,7 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
                 }
             },
             confirmButton = {
-                if (own && !message.mediaType.startsWith("audio/") && message.pollId == 0L) TextButton(onClick = {
+                if (own && !message.mediaType.startsWith("audio/") && message.mediaType != "lesson" && message.pollId == 0L) TextButton(onClick = {
                     editText = message.body
                     editingMessage = message
                     selectedMessage = null
