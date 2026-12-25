@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -138,6 +139,7 @@ private fun App(shared: String?) {
             withContext(Dispatchers.IO) { Api.Profiles.touch(ctx) }
             ProfileStore.refresh(ctx)
             Dm.syncFromServer(ctx)
+            LessonNotes.refresh(ctx)
             delay(30_000L)
         }
     }
@@ -164,6 +166,7 @@ private fun App(shared: String?) {
     val shownUnread = if (openRoom != null) unread + (openRoom to 0) else unread
     val chatBadge = shownUnread.values.sum()
     LessonShare.request?.let { l -> LessonSendDialog(l) { LessonShare.request = null } }
+    LessonNotes.sheet?.let { l -> LessonNotesDialog(l) { LessonNotes.sheet = null } }
 
     // --- обновление приложения
     var update by remember { mutableStateOf<Updater.Info?>(null) }
@@ -436,8 +439,24 @@ private fun LessonRow(l: Lesson, dim: Boolean = false) {
         d.room.ifBlank { null }?.let { "каб. $it" },
         d.extra.ifBlank { null }
     ).joinToString(" · ")
+    val noteCtx = LocalContext.current
+    val notes = LessonNotes.forLesson(l)
+    val homework = notes.firstOrNull { it.kind == "homework" && it.id !in LessonNotes.done }
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 8.dp).alpha(if (dim) 0.45f else 1f),
+        Modifier
+            .fillMaxWidth()
+            .clickable {
+                if (Api.configured() && Session.user(noteCtx) != null) {
+                    LessonNotes.sheet = l
+                } else {
+                    Toast.makeText(
+                        noteCtx, "Войдите в аккаунт (вкладка «Профиль»), чтобы вести заметки и ДЗ",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            .padding(vertical = 8.dp)
+            .alpha(if (dim) 0.45f else 1f),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.width(54.dp)) {
@@ -448,6 +467,15 @@ private fun LessonRow(l: Lesson, dim: Boolean = false) {
         Column(Modifier.weight(1f)) {
             Text(l.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
             if (sub.isNotEmpty()) Text(sub, fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
+            if (homework != null) {
+                Text(
+                    "🏠 ДЗ: " + homework.body.replace("\n", " "),
+                    fontSize = 12.sp, color = Color(0xFFFFD27A),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            } else if (notes.isNotEmpty()) {
+                Text("📝 Заметок: ${notes.size}", fontSize = 12.sp, color = Color(0xFFFFD27A))
+            }
         }
         val shareCtx = LocalContext.current
         if (Api.configured() && Session.user(shareCtx) != null) {

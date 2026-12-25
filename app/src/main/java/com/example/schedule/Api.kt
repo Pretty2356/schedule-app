@@ -311,6 +311,27 @@ end;
 $$;
 -- события удаления Realtime не проверяют права, поэтому не отдаём в них текст сообщений
 alter table public.messages replica identity default;
+create table if not exists public.lesson_notes (
+  id bigint generated always as identity primary key,
+  group_key text not null,
+  lesson_key text not null,
+  lesson_date date not null,
+  kind text not null default 'note' check (kind in ('note', 'homework')),
+  body text not null check (char_length(body) between 1 and 1000),
+  author text not null default '',
+  user_id uuid not null default auth.uid(),
+  created_at timestamptz not null default now()
+);
+create index if not exists lesson_notes_group_date_idx on public.lesson_notes (group_key, lesson_date);
+create index if not exists lesson_notes_key_idx on public.lesson_notes (group_key, lesson_key);
+alter table public.lesson_notes enable row level security;
+drop policy if exists "read lesson notes" on public.lesson_notes;
+drop policy if exists "add lesson notes" on public.lesson_notes;
+drop policy if exists "delete own lesson notes" on public.lesson_notes;
+create policy "read lesson notes" on public.lesson_notes for select to authenticated using (true);
+create policy "add lesson notes" on public.lesson_notes for insert to authenticated with check (auth.uid() = user_id);
+create policy "delete own lesson notes" on public.lesson_notes for delete to authenticated using (auth.uid() = user_id);
+grant select, insert, delete on public.lesson_notes to authenticated;
 """.trimIndent()
 
 /** Вход, токены и данные профиля. */
@@ -859,6 +880,75 @@ fun deleteMessage(
             val uid = Session.user(c)?.id ?: throw Exception("Сначала войдите в аккаунт")
             val (code, text) = call("PATCH", "/rest/v1/profiles?user_id=eq.$uid", json.toString(), token(c), "return=minimal")
             if (code !in 200..299) throw Exception(errorText(code, text))
+            true
+        }
+    }
+
+    /** Заметки и ДЗ к парам (общие для группы). */
+    object Notes {
+        private fun enc(v: String) = URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+
+        private fun noteError(code: Int, text: String): String =
+            if (text.contains("lesson_notes")) "Выполните LESSON_NOTES_SETUP.sql в Supabase" else errorText(code, text)
+
+        private fun parse(text: String): List<LessonNote> {
+            val arr = JSONArray(text)
+            return (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                LessonNote(
+                    id = o.getLong("id"),
+                    lessonKey = o.getString("lesson_key"),
+                    kind = o.optString("kind"),
+                    body = o.optString("body"),
+                    author = o.optString("author"),
+                    userId = o.optString("user_id"),
+                    createdAt = o.optString("created_at")
+                )
+            }
+        }
+
+        private const val COLUMNS = "id,lesson_key,kind,body,author,user_id,created_at"
+
+        fun fetchRange(c: Context, group: String, from: java.time.LocalDate, to: java.time.LocalDate): Result<List<LessonNote>> = runCatching {
+            val (code, text) = call(
+                "GET",
+                "/rest/v1/lesson_notes?group_key=eq.${enc(group)}&lesson_date=gte.$from&lesson_date=lte.$to&select=$COLUMNS&order=created_at.asc&limit=1000",
+                null, token(c)
+            )
+            if (code !in 200..299) throw Exception(noteError(code, text))
+            parse(text)
+        }
+
+        fun fetchLesson(c: Context, group: String, lessonKey: String): Result<List<LessonNote>> = runCatching {
+            val (code, text) = call(
+                "GET",
+                "/rest/v1/lesson_notes?group_key=eq.${enc(group)}&lesson_key=eq.${enc(lessonKey)}&select=$COLUMNS&order=created_at.asc&limit=200",
+                null, token(c)
+            )
+            if (code !in 200..299) throw Exception(noteError(code, text))
+            parse(text)
+        }
+
+        fun add(
+            c: Context, group: String, lessonKey: String, date: java.time.LocalDate,
+            kind: String, body: String, author: String
+        ): Result<Boolean> = runCatching {
+            val json = JSONObject()
+                .put("group_key", group)
+                .put("lesson_key", lessonKey)
+                .put("lesson_date", date.toString())
+                .put("kind", kind)
+                .put("body", body)
+                .put("author", author)
+                .toString()
+            val (code, text) = call("POST", "/rest/v1/lesson_notes", json, token(c), "return=minimal")
+            if (code !in 200..299) throw Exception(noteError(code, text))
+            true
+        }
+
+        fun delete(c: Context, id: Long): Result<Boolean> = runCatching {
+            val (code, text) = call("DELETE", "/rest/v1/lesson_notes?id=eq.$id", null, token(c), "return=minimal")
+            if (code !in 200..299) throw Exception(noteError(code, text))
             true
         }
     }
