@@ -42,6 +42,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -217,7 +226,7 @@ private fun ActionRow(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun MenuItem(icon: String, label: String, danger: Boolean = false, onClick: () -> Unit) {
+private fun MenuItem(icon: ImageVector, label: String, danger: Boolean = false, onClick: () -> Unit) {
     val col = if (danger) Color(0xFFFF5A5F) else Color.White
     Row(
         Modifier
@@ -227,7 +236,7 @@ private fun MenuItem(icon: String, label: String, danger: Boolean = false, onCli
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, fontSize = 17.sp, color = col, modifier = Modifier.weight(1f))
-        Text(icon, fontSize = 19.sp, color = col.copy(alpha = 0.85f))
+        Icon(icon, contentDescription = null, tint = col.copy(alpha = 0.9f), modifier = Modifier.size(22.dp))
     }
 }
 
@@ -278,7 +287,8 @@ private fun Bubble(
     onToggleReaction: (String) -> Unit,
     onAvatar: () -> Unit,
     poll: PollData? = null,
-    onVote: (Int) -> Unit = {}
+    onVote: (Int) -> Unit = {},
+    swipeEnabled: Boolean = true
 ) {
     val accent = Settings.accentPair()
     val bub = Settings.chatBubblePair()
@@ -287,7 +297,34 @@ private fun Bubble(
         bottomEnd = if (mine) 6.dp else 20.dp,
         bottomStart = if (mine) 20.dp else 6.dp
     )
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+    var dragX by remember { mutableStateOf(0f) }
+    val maxDrag = with(LocalDensity.current) { 80.dp.toPx() }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .pointerInput(swipeEnabled) {
+                if (swipeEnabled) detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (dragX >= maxDrag * 0.85f) onReply()
+                        dragX = 0f
+                    },
+                    onDragCancel = { dragX = 0f },
+                    onHorizontalDrag = { change, amount ->
+                        change.consume()
+                        dragX = (dragX + amount).coerceIn(0f, maxDrag)
+                    }
+                )
+            }
+    ) {
+    if (dragX > 6f) Icon(
+        Ic.Reply, contentDescription = null,
+        tint = Color.White.copy(alpha = (dragX / maxDrag).coerceIn(0f, 1f)),
+        modifier = Modifier.align(Alignment.CenterStart).padding(start = 14.dp).size(22.dp)
+    )
+    Column(
+        Modifier.fillMaxWidth().offset { IntOffset(dragX.roundToInt(), 0) },
+        horizontalAlignment = if (mine) Alignment.End else Alignment.Start
+    ) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
@@ -353,7 +390,7 @@ private fun Bubble(
                     }
                 }
                 Text(
-                    timeOf(m.createdAt), fontSize = 10.sp,
+                    (if (m.editedAt.isNotBlank()) "изменено · " else "") + timeOf(m.createdAt), fontSize = 10.sp,
                     color = Color.White.copy(alpha = 0.6f),
                     modifier = Modifier.align(Alignment.End)
                 )
@@ -397,6 +434,7 @@ private fun Bubble(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -411,7 +449,8 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
     var cardFor by remember { mutableStateOf<Msg?>(null) }
     var viewerMsg by remember { mutableStateOf<Msg?>(null) }
     var forwardMsg by remember { mutableStateOf<Msg?>(null) }
-    var pin by remember(room) { mutableStateOf<Pin?>(null) }
+    var pins by remember(room) { mutableStateOf<List<Pin>>(emptyList()) }
+    var pinIdx by remember(room) { mutableStateOf(0) }
     var pinOpen by remember { mutableStateOf(false) }
     var polls by remember(room) { mutableStateOf<Map<Long, PollData>>(emptyMap()) }
     var attachMenu by remember { mutableStateOf(false) }
@@ -424,6 +463,20 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
     var translation by remember { mutableStateOf<Pair<String, String?>?>(null) }
     var translating by remember { mutableStateOf(false) }
     var reactions by remember { mutableStateOf(mapOf<Long, List<Reaction>>()) }
+    var hidden by remember(room) { mutableStateOf(setOf<Long>()) }
+    var selecting by remember(room) { mutableStateOf(false) }
+    var selectedIds by remember(room) { mutableStateOf(setOf<Long>()) }
+    var pendingDelete by remember { mutableStateOf<Set<Long>?>(null) }
+    val visibleMsgs = msgs.filter { it.id !in hidden }
+
+    fun toggleSel(id: Long) {
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+        if (selectedIds.isEmpty()) selecting = false
+    }
+    BackHandler(enabled = selecting) {
+        selecting = false
+        selectedIds = emptySet()
+    }
     var reads by remember { mutableStateOf(listOf<RoomRead>()) }
     var working by remember { mutableStateOf(false) }
     var typers by remember(room) { mutableStateOf(listOf<Typer>()) }
@@ -439,6 +492,12 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
         withContext(Dispatchers.IO) { Api.Reactions.fetch(ctx, ids) }.onSuccess { list2 ->
             if (idsKey == msgs.joinToString(",") { it.id.toString() }) reactions = list2.groupBy { it.messageId }
         }.onFailure { }
+    }
+
+    suspend fun refreshHidden() {
+        val ids = msgs.map { it.id }
+        if (ids.isEmpty()) return
+        withContext(Dispatchers.IO) { Api.Hidden.fetch(ctx, ids) }.onSuccess { hidden = hidden + it }
     }
 
     suspend fun refreshReads() {
@@ -485,6 +544,7 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
                 typers = typers.filter { t -> list.none { it.userId == t.userId } }
             }
             refreshReactions()
+            refreshHidden()
             refreshReads()
             refreshPolls()
             markRead()
@@ -502,7 +562,7 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
     }
 
     suspend fun refreshPin() {
-        withContext(Dispatchers.IO) { Api.Pins.fetch(ctx, room) }.onSuccess { pin = it }
+        withContext(Dispatchers.IO) { Api.Pins.fetch(ctx, room) }.onSuccess { pins = it; if (pinIdx >= it.size) pinIdx = 0 }
     }
 
     fun previewOf(m: Msg): String = when {
@@ -513,10 +573,10 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
     }.replace("\n", " ").take(200)
 
     fun togglePin(m: Msg) {
-        val unpinIt = pin?.messageId == m.id
+        val unpinIt = pins.any { it.messageId == m.id }
         scope.launch {
             val r = withContext(Dispatchers.IO) {
-                if (unpinIt) Api.Pins.unpin(ctx, room)
+                if (unpinIt) Api.Pins.unpin(ctx, room, m.id)
                 else Api.Pins.pin(ctx, room, m.id, m.name, previewOf(m))
             }
             r.onFailure { err = it.message ?: "Не удалось закрепить сообщение" }
@@ -809,7 +869,7 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
     }
 
     if (pinOpen) {
-        pin?.let { p ->
+        pins.getOrNull(pinIdx)?.let { p ->
             AlertDialog(
                 onDismissRequest = { pinOpen = false },
                 title = { Text("📌 " + p.author) },
@@ -840,6 +900,7 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
         val canEdit = own && !message.mediaType.startsWith("audio/") && message.mediaType != "lesson" && message.pollId == 0L
         val canCopy = message.mediaUrl.isBlank() && message.body.isNotBlank() && message.pollId == 0L && message.mediaType != "lesson"
         val liked = reactions[message.id].orEmpty().any { it.userId == me.id && it.emoji == "❤️" }
+        val isPinned = pins.any { it.messageId == message.id }
         val glass = Color(0xE61C1C22)
         val glassBorder = Color.White.copy(alpha = 0.16f)
         Dialog(onDismissRequest = { selectedMessage = null }) {
@@ -848,7 +909,6 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Панель реакций
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(30.dp))
@@ -871,7 +931,6 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
                         )
                     }
                 }
-                // Список действий
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -880,30 +939,30 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
                         .border(1.dp, glassBorder, RoundedCornerShape(24.dp))
                         .padding(vertical = 6.dp)
                 ) {
-                    MenuItem("↩", "Ответить") {
+                    MenuItem(Ic.Reply, "Ответить") {
                         replyingMessage = message
                         selectedMessage = null
                     }
-                    MenuItem(if (liked) "♥" else "♡", "Нравится") {
+                    MenuItem(if (liked) Ic.Favorite else Ic.FavoriteBorder, "Нравится") {
                         selectedMessage = null
                         toggleReaction(message, "❤️")
                     }
-                    MenuItem("➦", "Переслать") {
+                    MenuItem(Ic.Forward, "Переслать") {
                         forwardMsg = message
                         selectedMessage = null
                     }
-                    MenuItem("📌", if (pin?.messageId == message.id) "Открепить" else "Закрепить") {
+                    MenuItem(Ic.PushPin, if (isPinned) "Открепить" else "Закрепить") {
                         togglePin(message)
                         selectedMessage = null
                     }
                     if (canCopy) {
-                        MenuItem("⧉", "Скопировать") {
+                        MenuItem(Ic.Copy, "Скопировать") {
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("message", message.body))
                             Toast.makeText(ctx, "Скопировано", Toast.LENGTH_SHORT).show()
                             selectedMessage = null
                         }
-                        MenuItem("文A", "Перевести") {
+                        MenuItem(Ic.Translate, "Перевести") {
                             selectedMessage = null
                             translating = true
                             translation = message.body to null
@@ -914,17 +973,27 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
                             }
                         }
                     }
-                    // Только автор своего сообщения
+                    MenuItem(Ic.CheckCircle, "Выбрать") {
+                        selecting = true
+                        selectedIds = setOf(message.id)
+                        selectedMessage = null
+                    }
+                    // Изменить — только автор своего сообщения
                     if (canEdit) {
-                        MenuItem("✎", "Изменить") {
+                        MenuItem(Ic.Edit, "Изменить") {
                             editText = message.body
                             editingMessage = message
                             selectedMessage = null
                         }
                     }
                     if (own) {
-                        MenuItem("🗑", "Удалить", danger = true) {
+                        MenuItem(Ic.Delete, "Удалить", danger = true) {
                             confirmDelete = message
+                            selectedMessage = null
+                        }
+                    } else {
+                        MenuItem(Ic.Delete, "Удалить у меня", danger = true) {
+                            pendingDelete = setOf(message.id)
                             selectedMessage = null
                         }
                     }
@@ -1021,6 +1090,50 @@ if (result) {
         )
     }
 
+    pendingDelete?.let { ids ->
+        val chosen = msgs.filter { it.id in ids }
+        val mine = chosen.filter { it.userId == me.id }
+        val others = chosen.filter { it.userId != me.id }
+        AlertDialog(
+            onDismissRequest = { if (!working) pendingDelete = null },
+            title = { Text("Удалить сообщения: ${chosen.size}?") },
+            text = {
+                Column {
+                    if (mine.isNotEmpty()) Text("Ваши (${mine.size}) будут удалены у всех. Это нельзя отменить.")
+                    if (mine.isNotEmpty() && others.isNotEmpty()) Spacer(Modifier.height(8.dp))
+                    if (others.isNotEmpty()) Text("Чужие (${others.size}) исчезнут только у вас, у остальных они останутся.")
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !working && chosen.isNotEmpty(), onClick = {
+                    scope.launch {
+                        working = true
+                        var failed = 0
+                        var lastError = ""
+                        val deleted = withContext(Dispatchers.IO) {
+                            mine.count { Api.deleteMessage(ctx, it.id, room, me.id) }
+                        }
+                        failed += mine.size - deleted
+                        if (others.isNotEmpty()) {
+                            withContext(Dispatchers.IO) { Api.Hidden.hide(ctx, others.map { it.id }) }
+                                .onSuccess { hidden = hidden + others.map { it.id } }
+                                .onFailure { failed += others.size; lastError = it.message ?: "" }
+                        }
+                        pendingDelete = null
+                        selecting = false
+                        selectedIds = emptySet()
+                        err = if (failed > 0) (if (lastError.isNotBlank()) lastError else "Не удалось удалить: $failed") else ""
+                        pull(true)
+                        working = false
+                    }
+                }) { Text(if (working) "Удаление…" else "Удалить") }
+            },
+            dismissButton = {
+                TextButton(enabled = !working, onClick = { pendingDelete = null }) { Text("Отмена") }
+            }
+        )
+    }
+
     cardFor?.let { who ->
         ProfileCardDialog(
             who.userId, who.name,
@@ -1031,9 +1144,31 @@ if (result) {
     }
     viewerMsg?.let { v -> PhotoViewerDialog(v.mediaUrl, v.mediaType) { viewerMsg = null } }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier.fillMaxSize()
+            .then(if (selectedMessage != null && Build.VERSION.SDK_INT >= 31) Modifier.blur(14.dp) else Modifier)
+    ) {
     ChatBackground(Modifier.fillMaxSize())
     Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
+        if (selecting) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Ic.Close, contentDescription = "Отмена",
+                    modifier = Modifier.clickable {
+                        selecting = false
+                        selectedIds = emptySet()
+                    }.padding(10.dp).size(26.dp)
+                )
+                Text("Выбрано: ${selectedIds.size}", fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
+                Icon(
+                    Ic.Delete, contentDescription = "Удалить", tint = Color(0xFFFF5A5F),
+                    modifier = Modifier.clickable(enabled = selectedIds.isNotEmpty()) { pendingDelete = selectedIds }.padding(10.dp).size(26.dp)
+                )
+            }
+        } else {
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -1041,19 +1176,21 @@ if (result) {
             Text("‹", fontSize = 34.sp, modifier = Modifier.clickable(onClick = onBack).padding(horizontal = 10.dp))
             Text(Rooms.title(room), fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
         }
+        }
         if (err.isNotEmpty()) {
             Text(err, fontSize = 12.sp, color = Color(0xFFFFB4B4), modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
-        pin?.let { p ->
+        pins.getOrNull(pinIdx)?.let { p ->
             PinnedBanner(
-                p,
+                p, pinIdx, pins.size,
                 onClick = {
-                    val idx = msgs.asReversed().indexOfFirst { it.id == p.messageId }
+                    val idx = visibleMsgs.asReversed().indexOfFirst { it.id == p.messageId }
                     if (idx >= 0) scope.launch { listState.animateScrollToItem(idx) } else pinOpen = true
+                    if (pins.size > 1) pinIdx = (pinIdx + 1) % pins.size
                 },
                 onUnpin = {
                     scope.launch {
-                        withContext(Dispatchers.IO) { Api.Pins.unpin(ctx, room) }
+                        withContext(Dispatchers.IO) { Api.Pins.unpin(ctx, room, p.messageId) }
                         refreshPin()
                     }
                 }
@@ -1066,12 +1203,25 @@ if (result) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val shownList = msgs.asReversed()
+            val shownList = visibleMsgs.asReversed()
             itemsIndexed(shownList, key = { _, msg -> msg.id }) { idx, m ->
                 val day = msgDate(m.createdAt)
                 val olderDay = shownList.getOrNull(idx + 1)?.let { msgDate(it.createdAt) }
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (day != null && day != olderDay) DateChip(dateLabel(day))
+                val isSel = m.id in selectedIds
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .then(if (isSel) Modifier.clip(RoundedCornerShape(16.dp)).background(Settings.accentPair().a.copy(alpha = 0.18f)) else Modifier),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                if (selecting) Icon(
+                    if (isSel) Ic.CheckCircle else Ic.RadioOff, contentDescription = null,
+                    tint = if (isSel) Settings.accentPair().a else Color.White.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(horizontal = 6.dp).size(24.dp)
+                )
+                Box(Modifier.weight(1f)) {
                 Bubble(
                     m = m,
                     mine = m.userId == me.id,
@@ -1079,20 +1229,24 @@ if (result) {
                     myUserId = me.id,
                     othersMaxReadId = reads.filter { it.userId != me.id }.maxOfOrNull { it.lastReadId } ?: 0L,
                     onClick = {
-                        if (m.mediaUrl.isNotBlank() && m.mediaType.startsWith("image/")) viewerMsg = m
+                        if (selecting) toggleSel(m.id)
+                        else if (m.mediaUrl.isNotBlank() && m.mediaType.startsWith("image/")) viewerMsg = m
                         else if (m.mediaUrl.isNotBlank() && !m.mediaType.startsWith("audio/")) openUrl(ctx, m.mediaUrl)
                         else {
                             val link = Regex("https?://\\S+").find(m.body)
                             if (link != null) openUrl(ctx, link.value)
                         }
                     },
-                    onLongClick = { selectedMessage = m },
+                    onLongClick = { if (selecting) toggleSel(m.id) else selectedMessage = m },
                     onReply = { replyingMessage = m },
                     onToggleReaction = { emoji -> toggleReaction(m, emoji) },
                     onAvatar = { cardFor = m },
                     poll = polls[m.pollId],
-                    onVote = { option -> vote(m.pollId, option) }
+                    onVote = { option -> vote(m.pollId, option) },
+                    swipeEnabled = !selecting
                 )
+                }
+                }
                 }
             }
         }

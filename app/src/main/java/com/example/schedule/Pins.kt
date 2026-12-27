@@ -30,7 +30,7 @@ data class Pin(
 
 /** Плашка «📌 Закреплено» под заголовком чата. Нажатие — к сообщению, ✕ — открепить. */
 @Composable
-internal fun PinnedBanner(pin: Pin, onClick: () -> Unit, onUnpin: () -> Unit) {
+internal fun PinnedBanner(pin: Pin, index: Int, total: Int, onClick: () -> Unit, onUnpin: () -> Unit) {
     val accent = Settings.accentPair()
     val shape = RoundedCornerShape(14.dp)
     Row(
@@ -48,7 +48,7 @@ internal fun PinnedBanner(pin: Pin, onClick: () -> Unit, onUnpin: () -> Unit) {
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                "Закреплено · " + pin.author,
+                "Закреплено" + (if (total > 1) " ${index + 1}/$total" else "") + " · " + pin.author,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = accent.a,

@@ -22,7 +22,8 @@ data class Msg(
     val replyToBody: String = "",
     val durationMs: Long = 0L,
     val mediaPath: String = "",
-    val pollId: Long = 0L
+    val pollId: Long = 0L,
+    val editedAt: String = ""
 )
 
 /** SQL, который нужно один раз выполнить в Supabase (SQL Editor). */
@@ -45,6 +46,7 @@ alter table public.messages add column if not exists media_url text;
 alter table public.messages add column if not exists media_type text;
 alter table public.messages add column if not exists reply_to_id bigint;
 alter table public.messages add column if not exists reply_to_body text;
+alter table public.messages add column if not exists edited_at timestamptz;
 drop policy if exists "update own messages" on public.messages;
 drop policy if exists "delete own messages" on public.messages;
 create policy "update own messages" on public.messages for update to authenticated
@@ -182,6 +184,22 @@ create policy "insert pins" on public.room_pins for insert to authenticated with
 create policy "update pins" on public.room_pins for update to authenticated using (true) with check (true);
 create policy "delete pins" on public.room_pins for delete to authenticated using (true);
 grant select, insert, update, delete on public.room_pins to authenticated;
+alter table public.room_pins drop constraint if exists room_pins_pkey;
+alter table public.room_pins add primary key (room, message_id);
+create table if not exists public.message_hidden (
+  user_id uuid not null default auth.uid(),
+  message_id bigint not null references public.messages(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (user_id, message_id)
+);
+alter table public.message_hidden enable row level security;
+drop policy if exists "read own hidden" on public.message_hidden;
+drop policy if exists "hide message for me" on public.message_hidden;
+drop policy if exists "unhide own" on public.message_hidden;
+create policy "read own hidden" on public.message_hidden for select to authenticated using (auth.uid() = user_id);
+create policy "hide message for me" on public.message_hidden for insert to authenticated with check (auth.uid() = user_id);
+create policy "unhide own" on public.message_hidden for delete to authenticated using (auth.uid() = user_id);
+grant select, insert, delete on public.message_hidden to authenticated;
 alter table public.messages add column if not exists poll_id bigint;
 create table if not exists public.polls (
   id bigint generated always as identity primary key,
@@ -501,7 +519,8 @@ object Api {
     o.optString("reply_to_body"),
     o.optLong("media_duration_ms"),
     storedPath,
-    o.optLong("poll_id")
+    o.optLong("poll_id"),
+    editedAt = if (o.isNull("edited_at")) "" else o.optString("edited_at")
 )
         }
         if (afterId <= 0L) list.reversed() else list
@@ -553,17 +572,16 @@ object Api {
     if (body.isBlank() || body.length > 2000) return false
 
     val encodedRoom = java.net.URLEncoder.encode(room, "UTF-8")
-    val json = JSONObject().put("body", body).toString()
+    val path = "/rest/v1/messages?id=eq.$id&room=eq.$encodedRoom&user_id=eq.$userId"
 
-    val (code, _) = call(
-        method = "PATCH",
-        path = "/rest/v1/messages?id=eq.$id&room=eq.$encodedRoom&user_id=eq.$userId",
-        body = json,
-        token = token(c),
-        prefer = "return=minimal"
-    )
+    // Сначала пробуем с отметкой «изменено»; если колонки edited_at ещё нет — сохраняем без неё.
+    val withMark = JSONObject().put("body", body).put("edited_at", java.time.Instant.now().toString()).toString()
+    val (code1, _) = call(method = "PATCH", path = path, body = withMark, token = token(c), prefer = "return=minimal")
+    if (code1 in 200..299) return true
 
-    return code in 200..299
+    val plain = JSONObject().put("body", body).toString()
+    val (code2, _) = call(method = "PATCH", path = path, body = plain, token = token(c), prefer = "return=minimal")
+    return code2 in 200..299
 }
 
 fun deleteMessage(
@@ -1039,22 +1057,23 @@ fun deleteMessage(
         }
     }
 
-    /** Закреплённое сообщение комнаты (одно на комнату; закреплять и откреплять может любой участник). */
+    /** Закреплённые сообщения комнаты (несколько; закреплять и откреплять может любой участник). */
     object Pins {
         private fun enc(room: String) = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
 
         private fun pinError(code: Int, text: String): String =
-            if (text.contains("room_pins")) "Выполните PINS_SETUP.sql в Supabase" else errorText(code, text)
+            if (text.contains("room_pins")) "Выполните MIGRATION.sql в Supabase" else errorText(code, text)
 
-        fun fetch(c: Context, room: String): Result<Pin?> = runCatching {
+        fun fetch(c: Context, room: String): Result<List<Pin>> = runCatching {
             val (code, text) = call(
-                "GET", "/rest/v1/room_pins?room=eq.${enc(room)}&select=message_id,author,preview&limit=1",
+                "GET", "/rest/v1/room_pins?room=eq.${enc(room)}&select=message_id,author,preview&order=pinned_at.desc&limit=50",
                 null, token(c)
             )
             if (code !in 200..299) throw Exception(pinError(code, text))
             val arr = JSONArray(text)
-            if (arr.length() == 0) null
-            else arr.getJSONObject(0).let { Pin(it.getLong("message_id"), it.optString("author"), it.optString("preview")) }
+            (0 until arr.length()).map {
+                arr.getJSONObject(it).let { o -> Pin(o.getLong("message_id"), o.optString("author"), o.optString("preview")) }
+            }
         }
 
         fun pin(c: Context, room: String, messageId: Long, author: String, preview: String): Result<Boolean> = runCatching {
@@ -1065,16 +1084,46 @@ fun deleteMessage(
                 .put("preview", preview)
                 .toString()
             val (code, text) = call(
-                "POST", "/rest/v1/room_pins?on_conflict=room", body, token(c),
+                "POST", "/rest/v1/room_pins?on_conflict=room,message_id", body, token(c),
                 "return=minimal,resolution=merge-duplicates"
             )
             if (code !in 200..299) throw Exception(pinError(code, text))
             true
         }
 
-        fun unpin(c: Context, room: String): Result<Boolean> = runCatching {
-            val (code, text) = call("DELETE", "/rest/v1/room_pins?room=eq.${enc(room)}", null, token(c), "return=minimal")
+        fun unpin(c: Context, room: String, messageId: Long): Result<Boolean> = runCatching {
+            val (code, text) = call(
+                "DELETE", "/rest/v1/room_pins?room=eq.${enc(room)}&message_id=eq.$messageId", null, token(c), "return=minimal"
+            )
             if (code !in 200..299) throw Exception(pinError(code, text))
+            true
+        }
+    }
+
+    /** «Удалить у меня»: чужие сообщения скрываются только для меня, у остальных остаются. */
+    object Hidden {
+        fun fetch(c: Context, ids: List<Long>): Result<Set<Long>> = runCatching {
+            if (ids.isEmpty()) return@runCatching emptySet()
+            val inList = ids.joinToString(",") { it.toString() }
+            val (code, text) = call(
+                "GET", "/rest/v1/message_hidden?message_id=in.($inList)&select=message_id&limit=2000", null, token(c)
+            )
+            if (code !in 200..299) throw Exception(errorText(code, text))
+            val arr = JSONArray(text)
+            (0 until arr.length()).map { arr.getJSONObject(it).getLong("message_id") }.toSet()
+        }
+
+        fun hide(c: Context, ids: List<Long>): Result<Boolean> = runCatching {
+            if (ids.isEmpty()) return@runCatching true
+            val arr = JSONArray()
+            ids.forEach { arr.put(JSONObject().put("message_id", it)) }
+            val (code, text) = call(
+                "POST", "/rest/v1/message_hidden?on_conflict=user_id,message_id", arr.toString(), token(c),
+                "return=minimal,resolution=ignore-duplicates"
+            )
+            if (code !in 200..299) {
+                throw Exception(if (text.contains("message_hidden")) "Выполните MIGRATION.sql в Supabase" else errorText(code, text))
+            }
             true
         }
     }
