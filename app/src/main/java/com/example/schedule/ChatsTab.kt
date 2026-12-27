@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -216,6 +217,38 @@ private fun ActionRow(label: String, onClick: () -> Unit) {
 }
 
 @Composable
+private fun MenuItem(icon: String, label: String, danger: Boolean = false, onClick: () -> Unit) {
+    val col = if (danger) Color(0xFFFF5A5F) else Color.White
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, fontSize = 17.sp, color = col, modifier = Modifier.weight(1f))
+        Text(icon, fontSize = 19.sp, color = col.copy(alpha = 0.85f))
+    }
+}
+
+/** Перевод через публичный Google Translate: кириллица -> английский, остальное -> русский. */
+private suspend fun translateText(text: String): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        val cyr = text.count { it in 'а'..'я' || it in 'А'..'Я' || it == 'ё' || it == 'Ё' }
+        val letters = text.count { it.isLetter() }.coerceAtLeast(1)
+        val target = if (cyr * 2 >= letters) "en" else "ru"
+        val q = java.net.URLEncoder.encode(text, "UTF-8")
+        val conn = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$target&dt=t&q=$q")
+            .openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 8000
+        conn.readTimeout = 8000
+        val raw = conn.inputStream.bufferedReader().use { it.readText() }
+        val arr = org.json.JSONArray(raw).getJSONArray(0)
+        buildString { for (i in 0 until arr.length()) append(arr.getJSONArray(i).getString(0)) }
+    }.getOrNull()
+}
+
+@Composable
 private fun DateChip(label: String) {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Text(
@@ -319,9 +352,6 @@ private fun Bubble(
                         )
                     }
                 }
-                TextButton(onClick = onReply) {
-                    Text("Ответить", fontSize = 12.sp)
-                }
                 Text(
                     timeOf(m.createdAt), fontSize = 10.sp,
                     color = Color.White.copy(alpha = 0.6f),
@@ -391,6 +421,8 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
     var editingMessage by remember { mutableStateOf<Msg?>(null) }
     var editText by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf<Msg?>(null) }
+    var translation by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    var translating by remember { mutableStateOf(false) }
     var reactions by remember { mutableStateOf(mapOf<Long, List<Reaction>>()) }
     var reads by remember { mutableStateOf(listOf<RoomRead>()) }
     var working by remember { mutableStateOf(false) }
@@ -805,63 +837,119 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
 
     selectedMessage?.let { message ->
         val own = message.userId == me.id
-        AlertDialog(
-            onDismissRequest = { selectedMessage = null },
-            title = { Text(if (own) "Моё сообщение" else "Сообщение ${message.name}") },
-            text = {
-                Column {
-                    Text("Что хотите сделать с сообщением?")
-                    Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf("👍", "❤️", "😂", "🔥", "😢", "😡").forEach { e ->
-                            Text(
-                                e,
-                                fontSize = 24.sp,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        selectedMessage = null
-                                        toggleReaction(message, e)
-                                    }
-                                    .padding(6.dp)
-                            )
-                        }
+        val canEdit = own && !message.mediaType.startsWith("audio/") && message.mediaType != "lesson" && message.pollId == 0L
+        val canCopy = message.mediaUrl.isBlank() && message.body.isNotBlank() && message.pollId == 0L && message.mediaType != "lesson"
+        val liked = reactions[message.id].orEmpty().any { it.userId == me.id && it.emoji == "❤️" }
+        val glass = Color(0xE61C1C22)
+        val glassBorder = Color.White.copy(alpha = 0.16f)
+        Dialog(onDismissRequest = { selectedMessage = null }) {
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Панель реакций
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(30.dp))
+                        .background(glass)
+                        .border(1.dp, glassBorder, RoundedCornerShape(30.dp))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    listOf("❤️", "🔥", "😂", "👍", "😮", "😟").forEach { e ->
+                        Text(
+                            e,
+                            fontSize = 26.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    selectedMessage = null
+                                    toggleReaction(message, e)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
                     }
-                    Column(Modifier.padding(top = 8.dp)) {
-                        if (message.mediaUrl.isBlank() && message.body.isNotBlank()) {
-                            ActionRow("📋 Копировать") {
-                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("message", message.body))
-                                Toast.makeText(ctx, "Скопировано", Toast.LENGTH_SHORT).show()
-                                selectedMessage = null
+                }
+                // Список действий
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(glass)
+                        .border(1.dp, glassBorder, RoundedCornerShape(24.dp))
+                        .padding(vertical = 6.dp)
+                ) {
+                    MenuItem("↩", "Ответить") {
+                        replyingMessage = message
+                        selectedMessage = null
+                    }
+                    MenuItem(if (liked) "♥" else "♡", "Нравится") {
+                        selectedMessage = null
+                        toggleReaction(message, "❤️")
+                    }
+                    MenuItem("➦", "Переслать") {
+                        forwardMsg = message
+                        selectedMessage = null
+                    }
+                    MenuItem("📌", if (pin?.messageId == message.id) "Открепить" else "Закрепить") {
+                        togglePin(message)
+                        selectedMessage = null
+                    }
+                    if (canCopy) {
+                        MenuItem("⧉", "Скопировать") {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("message", message.body))
+                            Toast.makeText(ctx, "Скопировано", Toast.LENGTH_SHORT).show()
+                            selectedMessage = null
+                        }
+                        MenuItem("文A", "Перевести") {
+                            selectedMessage = null
+                            translating = true
+                            translation = message.body to null
+                            scope.launch {
+                                val tr = translateText(message.body)
+                                translation = message.body to (tr ?: "")
+                                translating = false
                             }
                         }
-                        ActionRow("↪ Переслать") {
-                            forwardMsg = message
+                    }
+                    // Только автор своего сообщения
+                    if (canEdit) {
+                        MenuItem("✎", "Изменить") {
+                            editText = message.body
+                            editingMessage = message
                             selectedMessage = null
                         }
-                        ActionRow(if (pin?.messageId == message.id) "📌 Открепить" else "📌 Закрепить") {
-                            togglePin(message)
+                    }
+                    if (own) {
+                        MenuItem("🗑", "Удалить", danger = true) {
+                            confirmDelete = message
                             selectedMessage = null
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    translation?.let { (orig, result) ->
+        AlertDialog(
+            onDismissRequest = { translation = null; translating = false },
+            title = { Text("Перевод") },
+            text = {
+                Column {
+                    Text(orig, fontSize = 13.sp, color = Color.Gray)
+                    Spacer(Modifier.height(10.dp))
+                    when {
+                        result == null -> Text("Перевожу…")
+                        result.isBlank() -> Text("Не удалось перевести. Проверьте интернет.")
+                        else -> Text(result, fontSize = 16.sp)
                     }
                 }
             },
             confirmButton = {
-                if (own && !message.mediaType.startsWith("audio/") && message.mediaType != "lesson" && message.pollId == 0L) TextButton(onClick = {
-                    editText = message.body
-                    editingMessage = message
-                    selectedMessage = null
-                }) { Text("Редактировать") }
-                else TextButton(onClick = { selectedMessage = null }) { Text("Закрыть") }
-            },
-            dismissButton = {
-                if (own) Row {
-                    TextButton(onClick = {
-                        confirmDelete = message
-                        selectedMessage = null
-                    }) { Text("Удалить") }
-                    TextButton(onClick = { selectedMessage = null }) { Text("Отмена") }
-                }
+                TextButton(onClick = { translation = null; translating = false }) { Text("Закрыть") }
             }
         )
     }
@@ -885,7 +973,7 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
                     scope.launch {
                         working = true
                         val result = withContext(Dispatchers.IO) {
-    Api.editMessage(ctx, message.id, room, me.id, editText.trim())
+    if (message.userId == me.id) Api.editMessage(ctx, message.id, room, me.id, editText.trim()) else false
 }
 if (result) {
     editingMessage = null
@@ -914,7 +1002,7 @@ if (result) {
                     scope.launch {
                         working = true
                         val result = withContext(Dispatchers.IO) {
-    Api.deleteMessage(ctx, message.id, room, me.id)
+    if (message.userId == me.id) Api.deleteMessage(ctx, message.id, room, me.id) else false
 }
 if (result) {
     confirmDelete = null
