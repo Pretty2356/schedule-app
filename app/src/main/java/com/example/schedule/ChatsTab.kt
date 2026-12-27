@@ -1094,42 +1094,49 @@ if (result) {
         val chosen = msgs.filter { it.id in ids }
         val mine = chosen.filter { it.userId == me.id }
         val others = chosen.filter { it.userId != me.id }
+
+        fun runDelete(forAll: Boolean) {
+            scope.launch {
+                working = true
+                var failed = 0
+                var lastError = ""
+                // «У всех» — только свои; всё остальное скрывается только у меня
+                val toDeleteForAll = if (forAll) mine else emptyList()
+                val toHide = if (forAll) others else chosen
+                val deleted = withContext(Dispatchers.IO) {
+                    toDeleteForAll.count { Api.deleteMessage(ctx, it.id, room, me.id) }
+                }
+                failed += toDeleteForAll.size - deleted
+                if (toHide.isNotEmpty()) {
+                    withContext(Dispatchers.IO) { Api.Hidden.hide(ctx, toHide.map { it.id }) }
+                        .onSuccess { hidden = hidden + toHide.map { it.id } }
+                        .onFailure { failed += toHide.size; lastError = it.message ?: "" }
+                }
+                pendingDelete = null
+                selecting = false
+                selectedIds = emptySet()
+                err = if (failed > 0) (if (lastError.isNotBlank()) lastError else "Не удалось удалить: $failed") else ""
+                pull(true)
+                working = false
+            }
+        }
+
         AlertDialog(
             onDismissRequest = { if (!working) pendingDelete = null },
             title = { Text("Удалить сообщения: ${chosen.size}?") },
-            text = {
-                Column {
-                    if (mine.isNotEmpty()) Text("Ваши (${mine.size}) будут удалены у всех. Это нельзя отменить.")
-                    if (mine.isNotEmpty() && others.isNotEmpty()) Spacer(Modifier.height(8.dp))
-                    if (others.isNotEmpty()) Text("Чужие (${others.size}) исчезнут только у вас, у остальных они останутся.")
-                }
-            },
+            text = { Text("Сообщения исчезнут только у вас, у остальных они останутся.") },
             confirmButton = {
-                TextButton(enabled = !working && chosen.isNotEmpty(), onClick = {
-                    scope.launch {
-                        working = true
-                        var failed = 0
-                        var lastError = ""
-                        val deleted = withContext(Dispatchers.IO) {
-                            mine.count { Api.deleteMessage(ctx, it.id, room, me.id) }
-                        }
-                        failed += mine.size - deleted
-                        if (others.isNotEmpty()) {
-                            withContext(Dispatchers.IO) { Api.Hidden.hide(ctx, others.map { it.id }) }
-                                .onSuccess { hidden = hidden + others.map { it.id } }
-                                .onFailure { failed += others.size; lastError = it.message ?: "" }
-                        }
-                        pendingDelete = null
-                        selecting = false
-                        selectedIds = emptySet()
-                        err = if (failed > 0) (if (lastError.isNotBlank()) lastError else "Не удалось удалить: $failed") else ""
-                        pull(true)
-                        working = false
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(enabled = !working && chosen.isNotEmpty(), onClick = { runDelete(false) }) {
+                        Text(if (working) "Удаление…" else "Удалить у меня")
                     }
-                }) { Text(if (working) "Удаление…" else "Удалить") }
-            },
-            dismissButton = {
-                TextButton(enabled = !working, onClick = { pendingDelete = null }) { Text("Отмена") }
+                    if (mine.isNotEmpty()) {
+                        TextButton(enabled = !working, onClick = { runDelete(true) }) {
+                            Text("Удалить у всех (только свои: ${mine.size})", color = Color(0xFFFF5A5F))
+                        }
+                    }
+                    TextButton(enabled = !working, onClick = { pendingDelete = null }) { Text("Отмена") }
+                }
             }
         )
     }
