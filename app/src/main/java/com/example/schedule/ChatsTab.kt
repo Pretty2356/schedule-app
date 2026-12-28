@@ -42,6 +42,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material3.Icon
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -288,8 +290,11 @@ private fun Bubble(
     onAvatar: () -> Unit,
     poll: PollData? = null,
     onVote: (Int) -> Unit = {},
-    swipeEnabled: Boolean = true
+    swipeEnabled: Boolean = true,
+    onReactionInfo: (String) -> Unit = {},
+    selecting: Boolean = false
 ) {
+    val ctx = LocalContext.current
     val accent = Settings.accentPair()
     val bub = Settings.chatBubblePair()
     val shape = RoundedCornerShape(
@@ -375,7 +380,19 @@ private fun Bubble(
                 }
                 if (m.pollId > 0L) PollBubble(m, poll, onVote)
                 else if (m.mediaType == "lesson") LessonCardBubble(m.body)
-                else if (m.body.isNotBlank() && !m.mediaType.startsWith("audio/")) Text(m.body, fontSize = 15.sp)
+                else if (m.body.isNotBlank() && !m.mediaType.startsWith("audio/")) {
+                    LinkText(m.body, 15.sp, onClick = onClick, onLongClick = onLongClick)
+                    urlsIn(m.body).firstOrNull()?.let { u ->
+                        LinkPreviewCard(
+                            u,
+                            onClick = { if (selecting) onClick() else openUrl(ctx, u) },
+                            onLongClick = onLongClick
+                        )
+                    }
+                }
+                if (m.mediaUrl.isBlank() && m.mediaPath.isNotBlank() && m.mediaType.isNotBlank()) {
+                    Text("📎 Вложение откроется при подключении к сети", fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
+                }
                 if (m.mediaUrl.isNotBlank()) {
                     if (m.mediaType.startsWith("image/")) {
                         RemoteChatImage(m.mediaUrl)
@@ -427,7 +444,7 @@ private fun Bubble(
                                 if (mineReaction) accent.a.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.25f),
                                 RoundedCornerShape(12.dp)
                             )
-                            .clickable { onToggleReaction(emoji) }
+                            .combinedClickable(onClick = { onToggleReaction(emoji) }, onLongClick = { onReactionInfo(emoji) })
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
@@ -467,6 +484,17 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
     var selecting by remember(room) { mutableStateOf(false) }
     var selectedIds by remember(room) { mutableStateOf(setOf<Long>()) }
     var pendingDelete by remember { mutableStateOf<Set<Long>?>(null) }
+    var searching by remember(room) { mutableStateOf(false) }
+    var query by remember(room) { mutableStateOf("") }
+    var results by remember(room) { mutableStateOf(listOf<Msg>()) }
+    var searchBusy by remember(room) { mutableStateOf(false) }
+    var historyMode by remember(room) { mutableStateOf(false) }
+    var highlightId by remember(room) { mutableStateOf(0L) }
+    var reactionInfo by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    val initialSeen = remember(room) { Rooms.seen(ctx, room) }
+    var bottomSeenId by remember(room) { mutableStateOf(initialSeen) }
+    var firstScrollDone by remember(room) { mutableStateOf(false) }
+    val searchFocus = remember { FocusRequester() }
     val visibleMsgs = msgs.filter { it.id !in hidden }
 
     fun toggleSel(id: Long) {
@@ -477,11 +505,20 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
         selecting = false
         selectedIds = emptySet()
     }
+    BackHandler(enabled = searching) {
+        searching = false
+        query = ""
+        results = emptyList()
+    }
     var reads by remember { mutableStateOf(listOf<RoomRead>()) }
     var working by remember { mutableStateOf(false) }
     var typers by remember(room) { mutableStateOf(listOf<Typer>()) }
     var lastTypingPing by remember(room) { mutableStateOf(0L) }
     val listState = rememberLazyListState()
+    val nearBottom by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
+    val firstUnreadId: Long? =
+        if (initialSeen > 0L) visibleMsgs.firstOrNull { it.id > initialSeen && it.userId != me.id }?.id else null
+    val newCount = visibleMsgs.count { it.id > bottomSeenId && it.userId != me.id }
 
     var lastMarked by remember(room) { mutableStateOf(0L) }
 
@@ -531,6 +568,7 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
     }
 
     suspend fun pull(full: Boolean = false) {
+        if (historyMode) return
         val last = if (full) 0L else (msgs.maxOfOrNull { it.id } ?: 0L)
         val r = withContext(Dispatchers.IO) { Api.fetchMessages(ctx, room, last) }
         r.onSuccess { list ->
@@ -548,7 +586,12 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
             refreshReads()
             refreshPolls()
             markRead()
-        }.onFailure { err = it.message ?: "Ошибка сети" }
+            val snapshot = msgs.filter { it.id !in hidden }.takeLast(100)
+            withContext(Dispatchers.IO) { MsgCache.save(ctx, room, snapshot) }
+        }.onFailure {
+            err = if (it is java.io.IOException && msgs.isNotEmpty()) "Нет сети · показаны сохранённые сообщения"
+            else it.message ?: "Ошибка сети"
+        }
     }
 
     suspend fun refreshTyping() {
@@ -564,6 +607,48 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
     suspend fun refreshPin() {
         withContext(Dispatchers.IO) { Api.Pins.fetch(ctx, room) }.onSuccess { pins = it; if (pinIdx >= it.size) pinIdx = 0 }
     }
+
+    fun jumpTo(target: Msg) {
+        searching = false
+        query = ""
+        results = emptyList()
+        scope.launch {
+            val shown = msgs.filter { it.id !in hidden }.asReversed()
+            val idx = shown.indexOfFirst { it.id == target.id }
+            if (idx >= 0) {
+                listState.animateScrollToItem(maxOf(0, idx - 2))
+            } else {
+                val list = withContext(Dispatchers.IO) { Api.fetchMessages(ctx, room, maxOf(1L, target.id - 20)) }.getOrNull()
+                if (list == null || list.none { it.id == target.id }) {
+                    err = "Не удалось открыть сообщение"
+                    return@launch
+                }
+                historyMode = true
+                msgs = list
+                refreshHidden()
+                refreshReactions()
+                refreshPolls()
+                delay(80)
+                val shown2 = msgs.filter { it.id !in hidden }.asReversed()
+                listState.scrollToItem(maxOf(0, shown2.indexOfFirst { it.id == target.id } - 2))
+            }
+            highlightId = target.id
+        }
+    }
+
+    fun exitHistory() {
+        historyMode = false
+        scope.launch {
+            pull(true)
+            listState.scrollToItem(0)
+        }
+    }
+
+    fun nameOf(userId: String): String =
+        if (userId == me.id) "Вы"
+        else ProfileStore.profiles[userId]?.name?.takeIf { it.isNotBlank() }
+            ?: msgs.lastOrNull { it.userId == userId }?.name?.takeIf { it.isNotBlank() }
+            ?: "Участник"
 
     fun previewOf(m: Msg): String = when {
         m.mediaType.startsWith("audio/") -> "🎤 Голосовое сообщение"
@@ -634,10 +719,14 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
         replyToBody = replyingMessage?.body ?: ""
     )
 }
-            r.onFailure { err = it.message ?: "Не отправлено" }
+            r.onFailure {
+                err = it.message ?: "Не отправлено"
+                if (text.isBlank()) text = body
+            }
             r.onSuccess {
     replyingMessage = null
 }
+            historyMode = false
             pull(true)
         }
     }
@@ -717,6 +806,47 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
         }
     }
 
+    // Сначала показываем сохранённые сообщения — чат открывается мгновенно и без сети
+    LaunchedEffect(room) {
+        if (msgs.isEmpty()) {
+            val cached = withContext(Dispatchers.IO) { MsgCache.load(ctx, room) }
+            if (cached.isNotEmpty() && msgs.isEmpty()) msgs = cached
+        }
+    }
+    // Черновик сообщения для комнаты
+    LaunchedEffect(room) { text = Drafts.get(ctx, room) }
+    LaunchedEffect(room, text) {
+        delay(400)
+        Drafts.set(ctx, room, text)
+    }
+    DisposableEffect(room) { onDispose { Drafts.set(ctx, room, text) } }
+    LaunchedEffect(searching) {
+        if (searching) runCatching { searchFocus.requestFocus() }
+    }
+    LaunchedEffect(highlightId) {
+        if (highlightId != 0L) {
+            delay(1800)
+            highlightId = 0L
+        }
+    }
+    LaunchedEffect(query) {
+        val q = query.trim()
+        if (q.length < 2) {
+            results = emptyList()
+            searchBusy = false
+            return@LaunchedEffect
+        }
+        searchBusy = true
+        delay(350)
+        withContext(Dispatchers.IO) { Api.searchMessages(ctx, room, q) }
+            .onSuccess { found -> results = found.filter { it.id !in hidden } }
+            .onFailure {
+                results = emptyList()
+                err = if (it is java.io.IOException) "Поиск работает только при подключении к сети" else it.message ?: "Ошибка поиска"
+            }
+        searchBusy = false
+    }
+
     LaunchedEffect(room) {
         var ticks = 0
         while (true) {
@@ -726,7 +856,29 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
         }
     }
     LaunchedEffect(msgs.size) {
-        if (msgs.isNotEmpty()) listState.animateScrollToItem(0)
+        if (msgs.isEmpty() || historyMode) return@LaunchedEffect
+        if (!firstScrollDone) {
+            firstScrollDone = true
+            val shown = msgs.filter { it.id !in hidden }.asReversed()
+            val idx = if (firstUnreadId != null) shown.indexOfFirst { it.id == firstUnreadId } else -1
+            if (idx > 5) {
+                // непрочитанные есть и они не помещаются на экран: показываем начало непрочитанного
+                listState.scrollToItem(idx - 5)
+                bottomSeenId = initialSeen
+            } else {
+                listState.scrollToItem(0)
+                bottomSeenId = msgs.maxOf { it.id }
+            }
+        } else {
+            val last = msgs.last()
+            // новое сообщение: прокручиваем вниз, только если мы и так внизу или это своё сообщение
+            if (nearBottom || last.userId == me.id) listState.animateScrollToItem(0)
+        }
+    }
+    LaunchedEffect(nearBottom, msgs.size) {
+        if (nearBottom && firstScrollDone && !historyMode) {
+            msgs.maxOfOrNull { it.id }?.let { bottomSeenId = it }
+        }
     }
     // Статус «печатает…»: пока Realtime не подключён — опрашиваем часто; иначе редкая страховка
     // на случай, если событие «перестал печатать» потерялось.
@@ -804,6 +956,22 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
                 if (target == room) pull(false)
             }.onFailure { err = it.message ?: "Не удалось переслать" }
         }
+    }
+
+    reactionInfo?.let { (mid, emoji) ->
+        val who = reactions[mid].orEmpty().filter { it.emoji == emoji }
+        AlertDialog(
+            onDismissRequest = { reactionInfo = null },
+            title = { Text("$emoji · ${who.size}") },
+            text = {
+                Column {
+                    who.forEach { r ->
+                        Text(nameOf(r.userId), fontSize = 16.sp, modifier = Modifier.padding(vertical = 4.dp))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { reactionInfo = null }) { Text("Закрыть") } }
+        )
     }
 
     if (attachMenu) {
@@ -1175,6 +1343,29 @@ if (result) {
                     modifier = Modifier.clickable(enabled = selectedIds.isNotEmpty()) { pendingDelete = selectedIds }.padding(10.dp).size(26.dp)
                 )
             }
+        } else if (searching) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Ic.Close, contentDescription = "Закрыть поиск",
+                    modifier = Modifier.clickable {
+                        searching = false
+                        query = ""
+                        results = emptyList()
+                    }.padding(10.dp).size(26.dp)
+                )
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.weight(1f).focusRequester(searchFocus),
+                    placeholder = { Text("Поиск по сообщениям") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    colors = fieldColors()
+                )
+            }
         } else {
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
@@ -1182,6 +1373,10 @@ if (result) {
         ) {
             Text("‹", fontSize = 34.sp, modifier = Modifier.clickable(onClick = onBack).padding(horizontal = 10.dp))
             Text(Rooms.title(room), fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
+            Icon(
+                Ic.Search, contentDescription = "Поиск",
+                modifier = Modifier.clickable { searching = true }.padding(10.dp).size(26.dp)
+            )
         }
         }
         if (err.isNotEmpty()) {
@@ -1203,8 +1398,9 @@ if (result) {
                 }
             )
         }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
+            Modifier.fillMaxSize(),
             state = listState,
             reverseLayout = true,
             contentPadding = PaddingValues(16.dp),
@@ -1216,11 +1412,12 @@ if (result) {
                 val olderDay = shownList.getOrNull(idx + 1)?.let { msgDate(it.createdAt) }
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (day != null && day != olderDay) DateChip(dateLabel(day))
+                if (m.id == firstUnreadId) UnreadDivider()
                 val isSel = m.id in selectedIds
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .then(if (isSel) Modifier.clip(RoundedCornerShape(16.dp)).background(Settings.accentPair().a.copy(alpha = 0.18f)) else Modifier),
+                        .then(if (isSel || m.id == highlightId) Modifier.clip(RoundedCornerShape(16.dp)).background(Settings.accentPair().a.copy(alpha = 0.18f)) else Modifier),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                 if (selecting) Icon(
@@ -1239,23 +1436,59 @@ if (result) {
                         if (selecting) toggleSel(m.id)
                         else if (m.mediaUrl.isNotBlank() && m.mediaType.startsWith("image/")) viewerMsg = m
                         else if (m.mediaUrl.isNotBlank() && !m.mediaType.startsWith("audio/")) openUrl(ctx, m.mediaUrl)
-                        else {
-                            val link = Regex("https?://\\S+").find(m.body)
-                            if (link != null) openUrl(ctx, link.value)
-                        }
                     },
                     onLongClick = { if (selecting) toggleSel(m.id) else selectedMessage = m },
                     onReply = { replyingMessage = m },
                     onToggleReaction = { emoji -> toggleReaction(m, emoji) },
+                    onReactionInfo = { emoji -> reactionInfo = m.id to emoji },
                     onAvatar = { cardFor = m },
                     poll = polls[m.pollId],
                     onVote = { option -> vote(m.pollId, option) },
-                    swipeEnabled = !selecting
+                    swipeEnabled = !selecting,
+                    selecting = selecting
                 )
                 }
                 }
                 }
             }
+        }
+        if (searching) {
+            Box(Modifier.fillMaxSize().background(Color(0xF2121216))) {
+                val q = query.trim()
+                when {
+                    q.length < 2 -> Text("Введите минимум 2 символа", color = Color.White.copy(alpha = 0.6f), modifier = Modifier.align(Alignment.Center))
+                    searchBusy && results.isEmpty() -> Text("Ищу…", color = Color.White.copy(alpha = 0.6f), modifier = Modifier.align(Alignment.Center))
+                    results.isEmpty() -> Text("Ничего не найдено", color = Color.White.copy(alpha = 0.6f), modifier = Modifier.align(Alignment.Center))
+                    else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                        itemsIndexed(results, key = { _, mm -> mm.id }) { _, mm ->
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { jumpTo(mm) }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(mm.name, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Settings.accentPair().a, modifier = Modifier.weight(1f), maxLines = 1)
+                                    Text(
+                                        (msgDate(mm.createdAt)?.let { dateLabel(it) + ", " } ?: "") + timeOf(mm.createdAt),
+                                        fontSize = 11.sp, color = Color.White.copy(alpha = 0.6f)
+                                    )
+                                }
+                                Text(mm.body, fontSize = 15.sp, maxLines = 3)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!searching && (!nearBottom || historyMode)) {
+            ScrollDownButton(
+                count = if (historyMode) 0 else newCount,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 10.dp)
+            ) {
+                if (historyMode) exitHistory() else scope.launch { listState.animateScrollToItem(0) }
+            }
+        }
         }
         if (typers.isNotEmpty()) {
             val typingLabel = when (typers.size) {

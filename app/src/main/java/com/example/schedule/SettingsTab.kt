@@ -328,6 +328,28 @@ private fun NotificationsPage(ctx: Context) {
     }
 
     GlassCard(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Предпросмотр ссылок в чате", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Приложение открывает ссылку, чтобы показать заголовок. Сайт при этом видит ваш IP-адрес",
+                    fontSize = 12.sp, color = Color.White.copy(alpha = 0.6f)
+                )
+            }
+            Switch(
+                checked = Settings.linkPreview,
+                onCheckedChange = { Settings.saveLinkPreview(it) },
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = accent.a,
+                    checkedThumbColor = Color.White,
+                    uncheckedTrackColor = Color(0x33FFFFFF),
+                    uncheckedThumbColor = Color(0xCCFFFFFF)
+                )
+            )
+        }
+    }
+
+    GlassCard(Modifier.fillMaxWidth()) {
         Text(
             if (needPerm) "Разрешение на уведомления не выдано" else "Разрешение на уведомления есть",
             fontSize = 14.sp, color = Color.White.copy(alpha = 0.8f)

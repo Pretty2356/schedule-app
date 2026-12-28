@@ -50,6 +50,7 @@ object Settings {
     var cardByAccent by mutableStateOf(false)
     var remind by mutableIntStateOf(10)
     var chatNotify by mutableStateOf(true)
+    var linkPreview by mutableStateOf(true)
     var serverUrl by mutableStateOf("")
     var serverKey by mutableStateOf("")
     var repo by mutableStateOf("Pretty2356/schedule-app")
@@ -72,6 +73,7 @@ object Settings {
         cardByAccent = s.getBoolean("cardByAccent", false)
         remind = s.getInt("remind", 10)
         chatNotify = s.getBoolean("chatNotify", true)
+        linkPreview = s.getBoolean("linkPreview", true)
         serverUrl = (s.getString("serverUrl", "") ?: "").ifBlank { BuildConfig.SUPABASE_URL }
         serverKey = (s.getString("serverKey", "") ?: "").ifBlank { BuildConfig.SUPABASE_ANON_KEY }
         repo = s.getString("repo", "Pretty2356/schedule-app") ?: "Pretty2356/schedule-app"
@@ -108,6 +110,7 @@ object Settings {
     fun saveCardByAccent(v: Boolean) { cardByAccent = v; put("cardByAccent", v) }
     fun saveRemind(v: Int) { remind = v; put("remind", v) }
     fun saveChatNotify(v: Boolean) { chatNotify = v; put("chatNotify", v) }
+    fun saveLinkPreview(v: Boolean) { linkPreview = v; put("linkPreview", v) }
     fun setServer(url: String, key: String) {
         serverUrl = url; serverKey = key
         put("serverUrl", url); put("serverKey", key)

@@ -491,6 +491,42 @@ object Api {
     }
 
     /** afterId <= 0: последние 50 сообщений; иначе — только новее afterId. */
+    private fun JSONObject.str(key: String): String = if (isNull(key)) "" else optString(key)
+
+    private fun parseMsg(c: Context, o: JSONObject, sign: Boolean): Msg {
+        val storedPath = o.str("media_url")
+        val mediaType = o.str("media_type")
+        val signed = if (sign && storedPath.isNotBlank()) {
+            runCatching { signedMediaUrl(c, storedPath) }.getOrDefault("")
+        } else ""
+        return Msg(
+            o.getLong("id"),
+            o.optString("user_id"),
+            o.optString("name"),
+            o.optString("body"),
+            o.optString("created_at"),
+            signed,
+            mediaType,
+            if (o.isNull("reply_to_id")) null else o.optLong("reply_to_id"),
+            o.str("reply_to_body"),
+            o.optLong("media_duration_ms"),
+            storedPath,
+            o.optLong("poll_id"),
+            editedAt = o.str("edited_at")
+        )
+    }
+
+    /** Поиск по тексту сообщений комнаты (без учёта регистра), новые сверху. */
+    fun searchMessages(c: Context, room: String, query: String): Result<List<Msg>> = runCatching {
+        val enc = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
+        val esc = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        val pat = URLEncoder.encode("*" + esc + "*", "UTF-8").replace("+", "%20")
+        val (code, text) = call("GET", "/rest/v1/messages?room=eq.$enc&body=ilike.$pat&order=id.desc&limit=40", null, token(c))
+        if (code !in 200..299) throw Exception(errorText(code, text))
+        val arr = JSONArray(text)
+        (0 until arr.length()).map { parseMsg(c, arr.getJSONObject(it), false) }
+    }
+
     fun fetchMessages(c: Context, room: String, afterId: Long): Result<List<Msg>> = runCatching {
         val enc = URLEncoder.encode(room, "UTF-8").replace("+", "%20")
         val path = if (afterId <= 0L)
@@ -500,29 +536,7 @@ object Api {
         val (code, text) = call("GET", path, null, token(c))
         if (code !in 200..299) throw Exception(errorText(code, text))
         val arr = JSONArray(text)
-        val list = (0 until arr.length()).map {
-            val o = arr.getJSONObject(it)
-            val storedPath = o.optString("media_url")
-            val mediaType = o.optString("media_type")
-            val signed = if (storedPath.isNotBlank()) {
-    runCatching { signedMediaUrl(c, storedPath) }.getOrDefault("")
-} else ""
-            Msg(
-    o.getLong("id"),
-    o.optString("user_id"),
-    o.optString("name"),
-    o.optString("body"),
-    o.optString("created_at"),
-    signed,
-    mediaType,
-    if (o.isNull("reply_to_id")) null else o.optLong("reply_to_id"),
-    o.optString("reply_to_body"),
-    o.optLong("media_duration_ms"),
-    storedPath,
-    o.optLong("poll_id"),
-    editedAt = if (o.isNull("edited_at")) "" else o.optString("edited_at")
-)
-        }
+        val list = (0 until arr.length()).map { parseMsg(c, arr.getJSONObject(it), true) }
         if (afterId <= 0L) list.reversed() else list
     }
 
