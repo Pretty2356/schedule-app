@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
 
 internal class SourceState(
     val url: String,
@@ -65,6 +66,7 @@ internal fun SettingsTab(page: Int, setPage: (Int) -> Unit, src: SourceState, up
         5 -> Page("Сервер чатов", { setPage(0) }) { ServerPage(ctx) }
         6 -> Page("Обновление", { setPage(0) }) { UpdatePage(upd) }
         7 -> Page("Оформление чата", { setPage(0) }) { ChatThemePage() }
+        8 -> Page("Музыка", { setPage(0) }) { MusicPage() }
         else -> Page("Ещё") { MenuPage(setPage, upd.info != null) }
     }
 }
@@ -76,6 +78,7 @@ private fun MenuPage(setPage: (Int) -> Unit, hasUpdate: Boolean) {
         MenuItem("🧩", "Виджеты", "Добавить на рабочий стол", 2),
         MenuItem("🎨", "Оформление", "Тема, цвет, снег, стекло", 3),
         MenuItem("💬", "Оформление чата", "Цвет сообщений, фон, своё фото", 7),
+        MenuItem("🎵", "Музыка", "Мини-плеер и текст песни", 8),
         MenuItem("🔔", "Уведомления", "Напоминания о парах и чатах", 4),
         MenuItem("☁️", "Сервер чатов", "Подключение Supabase", 5),
         MenuItem("⬆️", "Обновление", if (hasUpdate) "Доступна новая версия!" else "Сборка ${BuildConfig.VERSION_CODE}", 6)
@@ -450,6 +453,67 @@ private fun UpdatePage(u: UpdateState) {
                     uncheckedTrackColor = Color(0x33FFFFFF),
                     uncheckedThumbColor = Color(0xCCFFFFFF)
                 )
+            )
+        }
+    }
+}
+
+
+// ---------------------------------------------------------------- Музыка
+
+@Composable
+private fun MusicPage() {
+    val ctx = LocalContext.current
+    val accent = Settings.accentPair()
+    var access by remember { mutableStateOf(NowPlaying.hasAccess(ctx)) }
+    LaunchedEffect(ChatState.foreground) { access = NowPlaying.hasAccess(ctx) }
+
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Мини-плеер", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Панель над нижним меню с управлением музыкой из VK Музыки и других плееров",
+                    fontSize = 12.sp, color = Color.White.copy(alpha = 0.6f)
+                )
+            }
+            Switch(
+                checked = Settings.miniPlayer,
+                onCheckedChange = { Settings.saveMiniPlayer(it) },
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = accent.a,
+                    checkedThumbColor = Color.White,
+                    uncheckedTrackColor = Color(0x33FFFFFF),
+                    uncheckedThumbColor = Color(0xCCFFFFFF)
+                )
+            )
+        }
+    }
+    GlassCard(Modifier.fillMaxWidth()) {
+        Text(
+            if (access) "Доступ к уведомлениям выдан ✓" else "Нужен доступ к уведомлениям",
+            fontSize = 17.sp, fontWeight = FontWeight.Bold
+        )
+        Text(
+            "Так Android позволяет приложению видеть, какой трек играет, и нажимать паузу и переключение. " +
+                "Сами уведомления приложение не читает. Музыку по-прежнему играет VK, искать треки нужно в нём.",
+            fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f),
+            modifier = Modifier.padding(vertical = 8.dp)
+        )
+        GlassButton(if (access) "Открыть настройки доступа" else "Выдать доступ", accent = !access) {
+            runCatching {
+                ctx.startActivity(
+                    Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+        if (!access) {
+            Text(
+                "Если переключатель неактивен: Настройки телефона → Приложения → это приложение → ⋮ вверху справа → " +
+                    "«Разрешить ограниченные настройки», потом вернитесь и выдайте доступ.",
+                fontSize = 12.sp, color = Color.White.copy(alpha = 0.55f),
+                modifier = Modifier.padding(top = 8.dp)
             )
         }
     }

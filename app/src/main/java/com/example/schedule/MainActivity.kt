@@ -244,6 +244,11 @@ private fun App(shared: String?) {
     val upd = UpdateState(update, updMsg, updProgress, updBusy, checkUpdate, installUpdate)
     val barHidden = tab == 2 && chatRoom != null
 
+    LaunchedEffect(Settings.miniPlayer, ChatState.foreground) {
+        if (!Settings.miniPlayer) NowPlaying.stop()
+        else if (ChatState.foreground) NowPlaying.start(ctx)
+    }
+
     Box(Modifier.fillMaxSize()) {
         GlassBackground(Modifier.fillMaxSize())
         if (Settings.snow) Snowfall(Settings.snowCount, Modifier.fillMaxSize())
@@ -259,14 +264,20 @@ private fun App(shared: String?) {
             }
         }
         if (!barHidden) {
-            GlassBar(
-                TABS, tab, { tab = it },
+            Column(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 12.dp),
-                badges = mapOf(2 to chatBadge)
-            )
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MiniPlayerBar()
+                GlassBar(
+                    TABS, tab, { tab = it },
+                    Modifier,
+                    badges = mapOf(2 to chatBadge)
+                )
+            }
         }
     }
 }
