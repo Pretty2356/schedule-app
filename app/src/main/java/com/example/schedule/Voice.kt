@@ -7,6 +7,10 @@ import android.media.MediaRecorder
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -119,8 +123,54 @@ object VoicePlayer {
 
     private var mp: MediaPlayer? = null
     private var prepared = false
+    private var pendingSeek = 0
+    private var requestedSeek = 0
+
+    /** Скорость воспроизведения: 1×, 1.5× или 2×. Запоминается между запусками. */
+    var speed by mutableStateOf(1f)
+    private var speedLoaded = false
+
+    private fun prefs(c: Context) = c.applicationContext.getSharedPreferences("voice", Context.MODE_PRIVATE)
+
+    fun loadSpeed(c: Context) {
+        if (speedLoaded) return
+        speedLoaded = true
+        speed = prefs(c).getFloat("speed", 1f)
+    }
+
+    fun cycleSpeed(c: Context) {
+        speed = when {
+            speed < 1.25f -> 1.5f
+            speed < 1.75f -> 2f
+            else -> 1f
+        }
+        prefs(c).edit().putFloat("speed", speed).apply()
+        mp?.let { if (prepared && it.isPlaying) applySpeed(it) }
+    }
+
+    private fun applySpeed(p: MediaPlayer) {
+        if (Build.VERSION.SDK_INT >= 23) {
+            runCatching { p.playbackParams = p.playbackParams.setSpeed(speed) }
+        }
+    }
+
+    /** Перемотка в текущем сообщении. */
+    fun seekTo(ms: Int) {
+        val p = mp ?: return
+        if (!prepared) return
+        runCatching { p.seekTo(ms.coerceAtLeast(0)) }
+        positionMs = ms.coerceAtLeast(0)
+    }
+
+    /** Запуск сообщения с нужной позиции (нажали на полосу в ещё не играющем сообщении). */
+    fun startAt(id: Long, url: String, ms: Int) {
+        requestedSeek = ms
+        toggle(id, url)
+    }
 
     fun toggle(id: Long, url: String) {
+        val seek = requestedSeek
+        requestedSeek = 0
         val cur = mp
         if (currentId == id && cur != null) {
             if (!prepared) return
@@ -129,11 +179,13 @@ object VoicePlayer {
                 playing = false
             } else {
                 cur.start()
+                applySpeed(cur)
                 playing = true
             }
             return
         }
         release()
+        pendingSeek = seek
         currentId = id
         val p = MediaPlayer()
         mp = p
@@ -147,7 +199,13 @@ object VoicePlayer {
             p.setDataSource(url)
             p.setOnPreparedListener {
                 prepared = true
+                if (pendingSeek > 0) {
+                    runCatching { it.seekTo(pendingSeek) }
+                    positionMs = pendingSeek
+                    pendingSeek = 0
+                }
                 it.start()
+                applySpeed(it)
                 playing = true
             }
             p.setOnCompletionListener { release() }
@@ -174,6 +232,7 @@ object VoicePlayer {
         currentId = null
         playing = false
         positionMs = 0
+        pendingSeek = 0
     }
 }
 
@@ -186,11 +245,19 @@ internal fun VoiceBubble(m: Msg) {
     val pos = if (isCur) VoicePlayer.positionMs.toLong() else 0L
     val fraction = (pos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
 
+    val ctx = LocalContext.current
+    LaunchedEffect(Unit) { VoicePlayer.loadSpeed(ctx) }
+
     LaunchedEffect(isCur, playing) {
         while (isCur && playing) {
             VoicePlayer.tick()
             delay(150)
         }
+    }
+
+    fun seekFraction(f: Float) {
+        val ms = (f.coerceIn(0f, 1f) * total).toInt()
+        if (isCur) VoicePlayer.seekTo(ms) else VoicePlayer.startAt(m.id, m.mediaUrl, ms)
     }
 
     Row(
@@ -212,23 +279,50 @@ internal fun VoiceBubble(m: Msg) {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(Color.White.copy(alpha = 0.25f))
+                    .height(20.dp)
+                    .pointerInput(m.id, isCur) {
+                        detectTapGestures { o -> seekFraction(o.x / size.width) }
+                    }
+                    .pointerInput(m.id, isCur) {
+                        detectHorizontalDragGestures { change, _ ->
+                            change.consume()
+                            seekFraction(change.position.x / size.width)
+                        }
+                    },
+                contentAlignment = Alignment.CenterStart
             ) {
                 Box(
                     Modifier
-                        .fillMaxWidth(fraction)
-                        .fillMaxHeight()
-                        .background(Color.White)
-                )
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.25f))
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(fraction)
+                            .fillMaxHeight()
+                            .background(Color.White)
+                    )
+                }
             }
             Text(
                 "🎤 " + fmtDur(if (isCur && pos > 0L) pos else total),
                 fontSize = 11.sp,
                 color = Color.White.copy(alpha = 0.75f),
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(top = 0.dp)
             )
         }
+        Text(
+            if (VoicePlayer.speed == 1f) "1×" else if (VoicePlayer.speed == 1.5f) "1.5×" else "2×",
+            fontSize = 12.sp,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+            modifier = Modifier
+                .padding(start = 8.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.White.copy(alpha = 0.22f))
+                .clickable { VoicePlayer.cycleSpeed(ctx) }
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        )
     }
 }

@@ -333,6 +333,32 @@ private fun NotificationsPage(ctx: Context) {
     GlassCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
+                Text("Напоминания о ДЗ", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Если у домашнего задания есть срок: вечером накануне и утром в день сдачи",
+                    fontSize = 12.sp, color = Color.White.copy(alpha = 0.6f)
+                )
+            }
+            Switch(
+                checked = Settings.homeworkRemind,
+                onCheckedChange = {
+                    Settings.saveHomeworkRemind(it)
+                    if (it && needPerm) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    Notify.scheduleHomework(ctx)
+                },
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = accent.a,
+                    checkedThumbColor = Color.White,
+                    uncheckedTrackColor = Color(0x33FFFFFF),
+                    uncheckedThumbColor = Color(0xCCFFFFFF)
+                )
+            )
+        }
+    }
+
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
                 Text("Предпросмотр ссылок в чате", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Text(
                     "Приложение открывает ссылку, чтобы показать заголовок. Сайт при этом видит ваш IP-адрес",
@@ -480,6 +506,27 @@ private fun MusicPage() {
             Switch(
                 checked = Settings.miniPlayer,
                 onCheckedChange = { Settings.saveMiniPlayer(it) },
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = accent.a,
+                    checkedThumbColor = Color.White,
+                    uncheckedTrackColor = Color(0x33FFFFFF),
+                    uncheckedThumbColor = Color(0xCCFFFFFF)
+                )
+            )
+        }
+    }
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Показывать, что я слушаю", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Участники чатов увидят название трека в вашем профиле, пока он играет. По умолчанию выключено",
+                    fontSize = 12.sp, color = Color.White.copy(alpha = 0.6f)
+                )
+            }
+            Switch(
+                checked = Settings.shareNowPlaying,
+                onCheckedChange = { Settings.saveShareNowPlaying(it) },
                 colors = SwitchDefaults.colors(
                     checkedTrackColor = accent.a,
                     checkedThumbColor = Color.White,

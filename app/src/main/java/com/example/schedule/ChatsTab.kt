@@ -292,6 +292,7 @@ private fun Bubble(
     onVote: (Int) -> Unit = {},
     swipeEnabled: Boolean = true,
     onReactionInfo: (String) -> Unit = {},
+    onReplyClick: (Long) -> Unit = {},
     selecting: Boolean = false
 ) {
     val ctx = LocalContext.current
@@ -362,6 +363,10 @@ private fun Bubble(
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color.Black.copy(alpha = 0.22f))
                             .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                            .combinedClickable(
+                                onClick = { m.replyToId?.let(onReplyClick) },
+                                onLongClick = onLongClick
+                            )
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
@@ -407,7 +412,7 @@ private fun Bubble(
                     }
                 }
                 Text(
-                    (if (m.editedAt.isNotBlank()) "изменено · " else "") + timeOf(m.createdAt), fontSize = 10.sp,
+                    (if (m.id < 0) "🕓 в очереди · " else "") + (if (m.editedAt.isNotBlank()) "изменено · " else "") + timeOf(m.createdAt), fontSize = 10.sp,
                     color = Color.White.copy(alpha = 0.6f),
                     modifier = Modifier.align(Alignment.End)
                 )
@@ -495,6 +500,9 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
     var bottomSeenId by remember(room) { mutableStateOf(initialSeen) }
     var firstScrollDone by remember(room) { mutableStateOf(false) }
     val searchFocus = remember { FocusRequester() }
+    var outbox by remember(room) { mutableStateOf(Outbox.list(ctx, room)) }
+    var pendingCancel by remember { mutableStateOf<OutMsg?>(null) }
+    var forwardList by remember { mutableStateOf<List<Msg>?>(null) }
     val visibleMsgs = msgs.filter { it.id !in hidden }
 
     fun toggleSel(id: Long) {
@@ -567,8 +575,19 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
         withContext(Dispatchers.IO) { Api.Reads.mark(ctx, room, top) }.onFailure { lastMarked = prev }
     }
 
+    suspend fun flushOutbox() {
+        if (Outbox.list(ctx, room).isEmpty()) {
+            if (outbox.isNotEmpty()) outbox = emptyList()
+            return
+        }
+        val res = withContext(Dispatchers.IO) { Outbox.flush(ctx, room) }
+        outbox = Outbox.list(ctx, room)
+        if (res.second != null) err = res.second ?: ""
+    }
+
     suspend fun pull(full: Boolean = false) {
         if (historyMode) return
+        flushOutbox()
         val last = if (full) 0L else (msgs.maxOfOrNull { it.id } ?: 0L)
         val r = withContext(Dispatchers.IO) { Api.fetchMessages(ctx, room, last) }
         r.onSuccess { list ->
@@ -608,19 +627,19 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
         withContext(Dispatchers.IO) { Api.Pins.fetch(ctx, room) }.onSuccess { pins = it; if (pinIdx >= it.size) pinIdx = 0 }
     }
 
-    fun jumpTo(target: Msg) {
+    fun jumpToId(targetId: Long, missingText: String = "Не удалось открыть сообщение") {
         searching = false
         query = ""
         results = emptyList()
         scope.launch {
             val shown = msgs.filter { it.id !in hidden }.asReversed()
-            val idx = shown.indexOfFirst { it.id == target.id }
+            val idx = shown.indexOfFirst { it.id == targetId }
             if (idx >= 0) {
                 listState.animateScrollToItem(maxOf(0, idx - 2))
             } else {
-                val list = withContext(Dispatchers.IO) { Api.fetchMessages(ctx, room, maxOf(1L, target.id - 20)) }.getOrNull()
-                if (list == null || list.none { it.id == target.id }) {
-                    err = "Не удалось открыть сообщение"
+                val list = withContext(Dispatchers.IO) { Api.fetchMessages(ctx, room, maxOf(1L, targetId - 20)) }.getOrNull()
+                if (list == null || list.none { it.id == targetId }) {
+                    err = missingText
                     return@launch
                 }
                 historyMode = true
@@ -630,10 +649,29 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
                 refreshPolls()
                 delay(80)
                 val shown2 = msgs.filter { it.id !in hidden }.asReversed()
-                listState.scrollToItem(maxOf(0, shown2.indexOfFirst { it.id == target.id } - 2))
+                listState.scrollToItem(maxOf(0, shown2.indexOfFirst { it.id == targetId } - 2))
             }
-            highlightId = target.id
+            highlightId = targetId
         }
+    }
+
+    fun jumpTo(target: Msg) = jumpToId(target.id)
+
+    fun copySelected() {
+        val chosen = msgs.filter {
+            it.id in selectedIds && it.mediaUrl.isBlank() && it.mediaPath.isBlank() &&
+                it.pollId == 0L && it.mediaType != "lesson" && it.body.isNotBlank()
+        }
+        if (chosen.isEmpty()) {
+            Toast.makeText(ctx, "В выбранном нет текста для копирования", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val joined = if (chosen.size == 1) chosen[0].body else chosen.joinToString("\n") { it.name + ": " + it.body }
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("messages", joined))
+        Toast.makeText(ctx, "Скопировано: ${chosen.size}", Toast.LENGTH_SHORT).show()
+        selecting = false
+        selectedIds = emptySet()
     }
 
     fun exitHistory() {
@@ -708,24 +746,32 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
 
     fun send(body: String) {
         stopTyping()
+        val replyId = replyingMessage?.id
+        val replyBody = replyingMessage?.body ?: ""
         scope.launch {
-            val r = withContext(Dispatchers.IO) {
-    Api.sendMessage(
-        ctx,
-        room,
-        me.name,
-        body,
-        replyToId = replyingMessage?.id,
-        replyToBody = replyingMessage?.body ?: ""
-    )
-}
-            r.onFailure {
-                err = it.message ?: "Не отправлено"
-                if (text.isBlank()) text = body
+            // если в очереди уже есть неотправленные сообщения, новое встаёт за ними, чтобы порядок не нарушился
+            if (outbox.isNotEmpty()) {
+                Outbox.add(ctx, room, body, replyId, replyBody)
+                outbox = Outbox.list(ctx, room)
+                replyingMessage = null
+                flushOutbox()
+                return@launch
             }
-            r.onSuccess {
-    replyingMessage = null
-}
+            val r = withContext(Dispatchers.IO) {
+                Api.sendMessage(ctx, room, me.name, body, replyToId = replyId, replyToBody = replyBody)
+            }
+            r.onFailure {
+                if (it is java.io.IOException) {
+                    Outbox.add(ctx, room, body, replyId, replyBody)
+                    outbox = Outbox.list(ctx, room)
+                    replyingMessage = null
+                    err = "Нет сети · сообщение отправится само"
+                } else {
+                    err = it.message ?: "Не отправлено"
+                    if (text.isBlank()) text = body
+                }
+            }
+            r.onSuccess { replyingMessage = null }
             historyMode = false
             pull(true)
         }
@@ -875,6 +921,9 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
             if (nearBottom || last.userId == me.id) listState.animateScrollToItem(0)
         }
     }
+    LaunchedEffect(outbox.size) {
+        if (outbox.isNotEmpty()) listState.animateScrollToItem(0)
+    }
     LaunchedEffect(nearBottom, msgs.size) {
         if (nearBottom && firstScrollDone && !historyMode) {
             msgs.maxOfOrNull { it.id }?.let { bottomSeenId = it }
@@ -932,29 +981,41 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
         }
     }
 
-    fun forwardTo(m: Msg, target: String) {
+    fun forwardAll(list: List<Msg>, target: String) {
         forwardMsg = null
+        forwardList = null
+        val fromSelection = selecting
         scope.launch {
             err = "Пересылаю…"
             val fwd = "↪ Переслано от "
-            val body = when {
-                m.mediaType.startsWith("audio/") -> m.body
-                m.body.startsWith(fwd) -> m.body
-                m.mediaPath.isNotBlank() ->
-                    fwd + m.name + (if (m.body == "Фото" || m.body == "Видео") "" else "\n" + m.body)
-                else -> fwd + m.name + "\n" + m.body
-            }.take(2000)
-            val r = withContext(Dispatchers.IO) {
-                Api.sendMessage(
-                    ctx, target, me.name, body, m.mediaPath, m.mediaType,
-                    durationMs = m.durationMs
-                )
+            var failed: String? = null
+            var okCount = 0
+            for (m in list) {
+                val body = when {
+                    m.mediaType.startsWith("audio/") -> m.body
+                    m.body.startsWith(fwd) -> m.body
+                    m.mediaPath.isNotBlank() ->
+                        fwd + m.name + (if (m.body == "Фото" || m.body == "Видео") "" else "\n" + m.body)
+                    else -> fwd + m.name + "\n" + m.body
+                }.take(2000)
+                val r = withContext(Dispatchers.IO) {
+                    Api.sendMessage(
+                        ctx, target, me.name, body, m.mediaPath, m.mediaType,
+                        durationMs = m.durationMs
+                    )
+                }
+                r.onSuccess { okCount++ }.onFailure { failed = it.message ?: "Не удалось переслать" }
+                if (failed != null) break
             }
-            r.onSuccess {
-                err = ""
-                Toast.makeText(ctx, "Переслано: " + Rooms.title(target), Toast.LENGTH_SHORT).show()
+            err = failed ?: ""
+            if (okCount > 0) {
+                Toast.makeText(ctx, "Переслано: $okCount · " + Rooms.title(target), Toast.LENGTH_SHORT).show()
                 if (target == room) pull(false)
-            }.onFailure { err = it.message ?: "Не удалось переслать" }
+            }
+            if (fromSelection) {
+                selecting = false
+                selectedIds = emptySet()
+            }
         }
     }
 
@@ -1047,19 +1108,35 @@ private fun ChatScreen(room: String, me: User, onOpenRoom: (String) -> Unit, onB
         }
     }
 
-    forwardMsg?.let { fm ->
+    (forwardList ?: forwardMsg?.let { listOf(it) })?.let { items ->
         val targets = Rooms.list(ctx)
         AlertDialog(
-            onDismissRequest = { forwardMsg = null },
-            title = { Text("Переслать в…") },
+            onDismissRequest = { forwardMsg = null; forwardList = null },
+            title = { Text(if (items.size > 1) "Переслать (${items.size}) в…" else "Переслать в…") },
             text = {
                 Column {
                     targets.forEach { r ->
-                        ActionRow(Rooms.title(r)) { forwardTo(fm, r) }
+                        ActionRow(Rooms.title(r)) { forwardAll(items, r) }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { forwardMsg = null }) { Text("Отмена") } }
+            confirmButton = { TextButton(onClick = { forwardMsg = null; forwardList = null }) { Text("Отмена") } }
+        )
+    }
+
+    pendingCancel?.let { om ->
+        AlertDialog(
+            onDismissRequest = { pendingCancel = null },
+            title = { Text("Сообщение ещё не отправлено") },
+            text = { Text("Оно уйдёт само, когда появится сеть. Удалить его из очереди?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    Outbox.remove(ctx, room, om.localId)
+                    outbox = Outbox.list(ctx, room)
+                    pendingCancel = null
+                }) { Text("Удалить") }
+            },
+            dismissButton = { TextButton(onClick = { pendingCancel = null }) { Text("Оставить") } }
         )
     }
 
@@ -1339,6 +1416,16 @@ if (result) {
                 )
                 Text("Выбрано: ${selectedIds.size}", fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.weight(1f))
                 Icon(
+                    Ic.Copy, contentDescription = "Копировать",
+                    modifier = Modifier.clickable(enabled = selectedIds.isNotEmpty()) { copySelected() }.padding(10.dp).size(26.dp)
+                )
+                Icon(
+                    Ic.Forward, contentDescription = "Переслать",
+                    modifier = Modifier.clickable(enabled = selectedIds.isNotEmpty()) {
+                        forwardList = msgs.filter { it.id in selectedIds }
+                    }.padding(10.dp).size(26.dp)
+                )
+                Icon(
                     Ic.Delete, contentDescription = "Удалить", tint = Color(0xFFFF5A5F),
                     modifier = Modifier.clickable(enabled = selectedIds.isNotEmpty()) { pendingDelete = selectedIds }.padding(10.dp).size(26.dp)
                 )
@@ -1406,7 +1493,14 @@ if (result) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val shownList = visibleMsgs.asReversed()
+            val pendingList = outbox.map { om ->
+                Msg(
+                    id = -om.localId, userId = me.id, name = me.name, body = om.body, createdAt = om.createdAt,
+                    mediaUrl = "", mediaType = "", replyToId = om.replyToId, replyToBody = om.replyToBody,
+                    durationMs = 0L, mediaPath = "", pollId = 0L
+                )
+            }
+            val shownList = (visibleMsgs + pendingList).asReversed()
             itemsIndexed(shownList, key = { _, msg -> msg.id }) { idx, m ->
                 val day = msgDate(m.createdAt)
                 val olderDay = shownList.getOrNull(idx + 1)?.let { msgDate(it.createdAt) }
@@ -1433,14 +1527,19 @@ if (result) {
                     myUserId = me.id,
                     othersMaxReadId = reads.filter { it.userId != me.id }.maxOfOrNull { it.lastReadId } ?: 0L,
                     onClick = {
-                        if (selecting) toggleSel(m.id)
+                        if (selecting) { if (m.id > 0) toggleSel(m.id) }
                         else if (m.mediaUrl.isNotBlank() && m.mediaType.startsWith("image/")) viewerMsg = m
                         else if (m.mediaUrl.isNotBlank() && !m.mediaType.startsWith("audio/")) openUrl(ctx, m.mediaUrl)
                     },
-                    onLongClick = { if (selecting) toggleSel(m.id) else selectedMessage = m },
-                    onReply = { replyingMessage = m },
+                    onLongClick = {
+                        if (m.id < 0) pendingCancel = outbox.firstOrNull { -it.localId == m.id }
+                        else if (selecting) toggleSel(m.id)
+                        else selectedMessage = m
+                    },
+                    onReply = { if (m.id > 0) replyingMessage = m },
                     onToggleReaction = { emoji -> toggleReaction(m, emoji) },
                     onReactionInfo = { emoji -> reactionInfo = m.id to emoji },
+                    onReplyClick = { id -> jumpToId(id, "Исходное сообщение недоступно") },
                     onAvatar = { cardFor = m },
                     poll = polls[m.pollId],
                     onVote = { option -> vote(m.pollId, option) },

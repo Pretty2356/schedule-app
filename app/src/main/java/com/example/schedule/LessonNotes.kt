@@ -3,6 +3,7 @@ package com.example.schedule
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +38,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -50,7 +53,8 @@ data class LessonNote(
     val body: String,
     val author: String,
     val userId: String,
-    val createdAt: String
+    val createdAt: String,
+    val dueDate: String = ""
 )
 
 /**
@@ -84,7 +88,39 @@ object LessonNotes {
         loadDone(c)
         done = if (id in done) done - id else done + id
         sp(c).edit().putString("done", done.joinToString(",")).apply()
+        Notify.scheduleHomework(c)
     }
+
+    fun isDone(c: Context, id: Long): Boolean {
+        loadDone(c)
+        return id in done
+    }
+
+    /** ДЗ со сроком, сохранённое на телефоне: по нему приходят напоминания, даже когда приложение закрыто. */
+    data class HwItem(val id: Long, val due: LocalDate, val title: String, val body: String)
+
+    fun persistHomework(c: Context) {
+        val today = LocalDate.now()
+        val arr = JSONArray()
+        byKey.values.flatten().filter { it.kind == "homework" && it.dueDate.isNotBlank() }.forEach { n ->
+            val due = runCatching { LocalDate.parse(n.dueDate) }.getOrNull() ?: return@forEach
+            if (due.isBefore(today)) return@forEach
+            arr.put(
+                JSONObject().put("id", n.id).put("due", n.dueDate)
+                    .put("title", n.lessonKey.substringAfter('|')).put("body", n.body)
+            )
+        }
+        sp(c).edit().putString("hw", arr.toString()).apply()
+    }
+
+    fun savedHomework(c: Context): List<HwItem> = runCatching {
+        val arr = JSONArray(sp(c).getString("hw", "[]") ?: "[]")
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.getJSONObject(i)
+            val d = runCatching { LocalDate.parse(o.getString("due")) }.getOrNull() ?: return@mapNotNull null
+            HwItem(o.getLong("id"), d, o.optString("title"), o.optString("body"))
+        }
+    }.getOrDefault(emptyList())
 
     /** Заметки на ближайшие недели (для строк расписания). Вызывать не из главного потока не нужно: внутри свой поток. */
     suspend fun refresh(c: Context) {
@@ -100,6 +136,8 @@ object LessonNotes {
                 d != null && (d.isBefore(from) || d.isAfter(to))
             }
             byKey = outside + fresh
+            persistHomework(c)
+            Notify.scheduleHomework(c)
         }
     }
 
@@ -109,11 +147,14 @@ object LessonNotes {
         val key = keyFor(l)
         withContext(Dispatchers.IO) { Api.Notes.fetchLesson(c, groupKey(c), key) }.onSuccess { list ->
             byKey = if (list.isEmpty()) byKey - key else byKey + (key to list)
+            persistHomework(c)
+            Notify.scheduleHomework(c)
         }
     }
 }
 
 private val noteTimeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale("ru"))
+private val dueFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMMM", Locale("ru"))
 
 private fun noteTime(iso: String): String = runCatching {
     OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault()).format(noteTimeFmt)
@@ -141,6 +182,27 @@ private fun NoteRow(n: LessonNote, mine: Boolean, onDelete: () -> Unit) {
                 textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None,
                 color = if (isDone) Color.Gray else Color.Unspecified
             )
+            if (homework && n.dueDate.isNotBlank()) {
+                val d = runCatching { LocalDate.parse(n.dueDate) }.getOrNull()
+                if (d != null) {
+                    val days = java.time.temporal.ChronoUnit.DAYS.between(LocalDate.now(), d)
+                    val label = when {
+                        days < 0 -> "просрочено · " + d.format(dueFmt)
+                        days == 0L -> "сдать сегодня"
+                        days == 1L -> "сдать завтра"
+                        else -> "срок: " + d.format(dueFmt)
+                    }
+                    Text(
+                        "⏰ $label", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            isDone -> Color.Gray
+                            days <= 0 -> Color(0xFFD32F2F)
+                            days == 1L -> Color(0xFFE08A00)
+                            else -> Color.Gray
+                        }
+                    )
+                }
+            }
             Text(
                 n.author.ifBlank { "Кто-то" } + " · " + noteTime(n.createdAt),
                 fontSize = 11.sp, color = Color.Gray
@@ -166,6 +228,14 @@ internal fun LessonNotesDialog(lesson: Lesson, onDismiss: () -> Unit) {
     var kind by remember { mutableStateOf("homework") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var dueMode by remember { mutableStateOf(0) } // 0 без срока, 1 к следующей паре, 2 своя дата
+    var customDue by remember { mutableStateOf<LocalDate?>(null) }
+    val nextDate = remember(lesson) {
+        runCatching {
+            val from = lesson.start.toLocalDate().plusDays(1)
+            lessonsBetween(ctx, from, from.plusDays(60)).firstOrNull { it.title == lesson.title }?.start?.toLocalDate()
+        }.getOrNull()
+    }
 
     LaunchedEffect(lesson) { LessonNotes.loadLesson(ctx, lesson) }
 
@@ -178,11 +248,14 @@ internal fun LessonNotesDialog(lesson: Lesson, onDismiss: () -> Unit) {
             val res = withContext(Dispatchers.IO) {
                 Api.Notes.add(
                     ctx, LessonNotes.groupKey(ctx), LessonNotes.keyFor(lesson),
-                    lesson.start.toLocalDate(), kind, body, me?.name.orEmpty()
+                    lesson.start.toLocalDate(), kind, body, me?.name.orEmpty(),
+                    due = if (kind == "homework") when (dueMode) { 1 -> nextDate; 2 -> customDue; else -> null } else null
                 )
             }
             res.onSuccess {
                 text = ""
+                dueMode = 0
+                customDue = null
                 LessonNotes.loadLesson(ctx, lesson)
             }.onFailure { error = it.message ?: "Не удалось сохранить" }
             busy = false
@@ -221,6 +294,40 @@ internal fun LessonNotesDialog(lesson: Lesson, onDismiss: () -> Unit) {
                     KindPill("🏠 ДЗ", kind == "homework") { kind = "homework" }
                     Spacer(Modifier.width(8.dp))
                     KindPill("📝 Заметка", kind == "note") { kind = "note" }
+                }
+                if (kind == "homework") {
+                    Text("Срок сдачи", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        KindPill("Без срока", dueMode == 0) { dueMode = 0 }
+                        if (nextDate != null) {
+                            Spacer(Modifier.width(8.dp))
+                            KindPill("К следующей паре", dueMode == 1) { dueMode = 1 }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        KindPill(
+                            if (dueMode == 2 && customDue != null) "📅 " + customDue!!.format(dueFmt) else "📅 Дата…",
+                            dueMode == 2
+                        ) {
+                            val init = customDue ?: lesson.start.toLocalDate().plusDays(1)
+                            android.app.DatePickerDialog(
+                                ctx,
+                                { _, y, m, d ->
+                                    customDue = LocalDate.of(y, m + 1, d)
+                                    dueMode = 2
+                                },
+                                init.year, init.monthValue - 1, init.dayOfMonth
+                            ).show()
+                        }
+                    }
+                    if (dueMode == 1 && nextDate != null) {
+                        Text(
+                            "Срок: " + nextDate.format(dueFmt), fontSize = 12.sp, color = Color.Gray,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
                 }
                 OutlinedTextField(
                     value = text,

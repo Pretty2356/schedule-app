@@ -35,6 +35,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
@@ -278,5 +279,94 @@ internal fun ScrollDownButton(count: Int, modifier: Modifier = Modifier, onClick
                     .padding(horizontal = 6.dp, vertical = 1.dp)
             )
         }
+    }
+}
+
+
+// ───────────────────────── Очередь отправки без сети ─────────────────────────
+
+internal data class OutMsg(
+    val localId: Long,
+    val body: String,
+    val replyToId: Long?,
+    val replyToBody: String,
+    val createdAt: String
+)
+
+/** Сообщения, написанные без сети. Хранятся на телефоне и уходят сами, когда сеть появляется. */
+internal object Outbox {
+    private fun sp(c: Context) = c.applicationContext.getSharedPreferences("outbox", Context.MODE_PRIVATE)
+
+    @Synchronized
+    fun list(c: Context, room: String): List<OutMsg> = runCatching {
+        val arr = JSONArray(sp(c).getString("q_$room", "[]") ?: "[]")
+        (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            OutMsg(
+                localId = o.getLong("id"),
+                body = o.optString("body"),
+                replyToId = if (o.has("rid")) o.getLong("rid") else null,
+                replyToBody = o.optString("rb"),
+                createdAt = o.optString("at")
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    private fun write(c: Context, room: String, list: List<OutMsg>) {
+        val arr = JSONArray()
+        list.forEach { m ->
+            val o = JSONObject().put("id", m.localId).put("body", m.body).put("rb", m.replyToBody).put("at", m.createdAt)
+            if (m.replyToId != null) o.put("rid", m.replyToId)
+            arr.put(o)
+        }
+        val e = sp(c).edit()
+        if (list.isEmpty()) e.remove("q_$room") else e.putString("q_$room", arr.toString())
+        e.apply()
+    }
+
+    @Synchronized
+    fun add(c: Context, room: String, body: String, replyToId: Long?, replyToBody: String): OutMsg {
+        val existing = list(c, room)
+        // уникальный отрицательный id для показа в списке
+        val id = maxOf(System.currentTimeMillis(), (existing.maxOfOrNull { it.localId } ?: 0L) + 1)
+        val m = OutMsg(id, body, replyToId, replyToBody, java.time.OffsetDateTime.now().toString())
+        write(c, room, existing + m)
+        return m
+    }
+
+    @Synchronized
+    fun remove(c: Context, room: String, localId: Long) {
+        write(c, room, list(c, room).filter { it.localId != localId })
+    }
+
+    fun rooms(c: Context): List<String> =
+        sp(c).all.keys.filter { it.startsWith("q_") }.map { it.removePrefix("q_") }
+
+    /**
+     * Отправляет очередь комнаты по порядку. Возвращает число отправленных и текст ошибки, если сервер отклонил сообщение.
+     * Останавливается на первой сетевой ошибке и оставляет остальное в очереди.
+     */
+    @Synchronized
+    fun flush(c: Context, room: String): Pair<Int, String?> {
+        val name = Session.user(c)?.name ?: return 0 to null
+        var sent = 0
+        var error: String? = null
+        for (m in list(c, room)) {
+            val r = Api.sendMessage(c, room, name, m.body, replyToId = m.replyToId, replyToBody = m.replyToBody)
+            val e = r.exceptionOrNull()
+            when {
+                e == null -> {
+                    remove(c, room, m.localId)
+                    sent++
+                }
+                e is IOException -> return sent to error
+                else -> {
+                    // сервер отклонил сообщение: убираем его из очереди, чтобы она не застряла
+                    remove(c, room, m.localId)
+                    error = e.message ?: "Сообщение не отправлено"
+                }
+            }
+        }
+        return sent to error
     }
 }

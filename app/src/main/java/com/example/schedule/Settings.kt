@@ -52,6 +52,8 @@ object Settings {
     var chatNotify by mutableStateOf(true)
     var linkPreview by mutableStateOf(true)
     var miniPlayer by mutableStateOf(true)
+    var homeworkRemind by mutableStateOf(true)
+    var shareNowPlaying by mutableStateOf(false)
     var serverUrl by mutableStateOf("")
     var serverKey by mutableStateOf("")
     var repo by mutableStateOf("Pretty2356/schedule-app")
@@ -76,6 +78,8 @@ object Settings {
         chatNotify = s.getBoolean("chatNotify", true)
         linkPreview = s.getBoolean("linkPreview", true)
         miniPlayer = s.getBoolean("miniPlayer", true)
+        homeworkRemind = s.getBoolean("homeworkRemind", true)
+        shareNowPlaying = s.getBoolean("shareNowPlaying", false)
         serverUrl = (s.getString("serverUrl", "") ?: "").ifBlank { BuildConfig.SUPABASE_URL }
         serverKey = (s.getString("serverKey", "") ?: "").ifBlank { BuildConfig.SUPABASE_ANON_KEY }
         repo = s.getString("repo", "Pretty2356/schedule-app") ?: "Pretty2356/schedule-app"
@@ -114,6 +118,8 @@ object Settings {
     fun saveChatNotify(v: Boolean) { chatNotify = v; put("chatNotify", v) }
     fun saveLinkPreview(v: Boolean) { linkPreview = v; put("linkPreview", v) }
     fun saveMiniPlayer(v: Boolean) { miniPlayer = v; put("miniPlayer", v) }
+    fun saveHomeworkRemind(v: Boolean) { homeworkRemind = v; put("homeworkRemind", v) }
+    fun saveShareNowPlaying(v: Boolean) { shareNowPlaying = v; put("shareNowPlaying", v) }
     fun setServer(url: String, key: String) {
         serverUrl = url; serverKey = key
         put("serverUrl", url); put("serverKey", key)

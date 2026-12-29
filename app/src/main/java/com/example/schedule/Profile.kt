@@ -59,9 +59,17 @@ data class Profile(
 object ProfileStore {
     var profiles by mutableStateOf<Map<String, Profile>>(emptyMap())
 
+    /** Что сейчас слушают участники (только свежие записи). */
+    var nowPlaying by mutableStateOf<Map<String, String>>(emptyMap())
+
     suspend fun refresh(c: Context) {
         withContext(Dispatchers.IO) { Api.Profiles.fetchAll(c) }.onSuccess { list ->
             profiles = list.associateBy { it.userId }
+        }
+        withContext(Dispatchers.IO) { Api.Profiles.fetchNowPlaying(c) }.onSuccess { map ->
+            val now = System.currentTimeMillis()
+            nowPlaying = map.filter { (_, v) -> v.first.isNotBlank() && now - v.second < 6 * 60 * 1000L }
+                .mapValues { it.value.first }
         }
     }
 
@@ -230,6 +238,12 @@ internal fun ProfileCardDialog(
                     color = if (online) Color(0xFF3DBE7A) else Color.Gray,
                     modifier = Modifier.padding(top = 4.dp)
                 )
+                ProfileStore.nowPlaying[userId]?.let { track ->
+                    Text(
+                        "🎵 $track", fontSize = 14.sp, color = Color(0xFF8AB4FF), textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
                 val bio = p?.bio.orEmpty()
                 if (bio.isNotBlank()) {
                     Text(

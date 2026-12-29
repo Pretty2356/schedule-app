@@ -244,6 +244,25 @@ private fun App(shared: String?) {
     val upd = UpdateState(update, updMsg, updProgress, updBusy, checkUpdate, installUpdate)
     val barHidden = tab == 2 && chatRoom != null
 
+    // «Сейчас слушаю»: публикуем трек в профиле, только если пользователь включил это в настройках
+    LaunchedEffect(
+        Settings.shareNowPlaying, NowPlaying.active, NowPlaying.playing, NowPlaying.title, NowPlaying.artist, user?.id
+    ) {
+        if (user == null) return@LaunchedEffect
+        delay(1500)
+        if (Settings.shareNowPlaying && NowPlaying.active && NowPlaying.playing && NowPlaying.title.isNotBlank()) {
+            val track = if (NowPlaying.artist.isNotBlank()) NowPlaying.artist + " — " + NowPlaying.title else NowPlaying.title
+            NowPlaying.published = true
+            while (true) {
+                withContext(Dispatchers.IO) { Api.Profiles.setNowPlaying(ctx, track) }
+                delay(120_000)
+            }
+        } else if (NowPlaying.published) {
+            NowPlaying.published = false
+            withContext(Dispatchers.IO) { Api.Profiles.setNowPlaying(ctx, null) }
+        }
+    }
+
     LaunchedEffect(Settings.miniPlayer, ChatState.foreground) {
         if (!Settings.miniPlayer) NowPlaying.stop()
         else if (ChatState.foreground) NowPlaying.start(ctx)
@@ -480,7 +499,13 @@ private fun LessonRow(l: Lesson, dim: Boolean = false) {
             if (sub.isNotEmpty()) Text(sub, fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
             if (homework != null) {
                 Text(
-                    "🏠 ДЗ: " + homework.body.replace("\n", " "),
+                    "🏠 ДЗ" + (
+                        homework.dueDate.takeIf { it.isNotBlank() }?.let { dd ->
+                            runCatching {
+                                LocalDate.parse(dd).format(java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale("ru")))
+                            }.getOrNull()
+                        }?.let { " до $it" }.orEmpty()
+                    ) + ": " + homework.body.replace("\n", " "),
                     fontSize = 12.sp, color = Color(0xFFFFD27A),
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )

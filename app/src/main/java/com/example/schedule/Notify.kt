@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit
 object Notify {
     const val CH_LESSON = "lessons"
     const val CH_CHAT = "chat"
+    const val CH_HOMEWORK = "homework"
 
     fun channels(c: Context) {
         val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -36,6 +37,9 @@ object Notify {
         )
         nm.createNotificationChannel(
             NotificationChannel(CH_CHAT, "Сообщения чатов", NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_HOMEWORK, "Домашние задания", NotificationManager.IMPORTANCE_DEFAULT)
         )
     }
 
@@ -121,6 +125,47 @@ object Notify {
         scheduleLesson(c)
     }
 
+    private fun homeworkPi(c: Context): PendingIntent = PendingIntent.getBroadcast(
+        c, 3, Intent(c, HomeworkReceiver::class.java),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
+    /** Ближайшее напоминание о ДЗ: вечером накануне срока (18:00) и утром в день сдачи (08:00). */
+    fun scheduleHomework(c: Context) {
+        Settings.init(c)
+        val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pi = homeworkPi(c)
+        am.cancel(pi)
+        if (!Settings.homeworkRemind) return
+        val now = LocalDateTime.now()
+        val next = LessonNotes.savedHomework(c)
+            .filter { !LessonNotes.isDone(c, it.id) }
+            .flatMap { listOf(it.due.minusDays(1).atTime(18, 0), it.due.atTime(8, 0)) }
+            .filter { it.isAfter(now.plusSeconds(30)) }
+            .minOrNull() ?: return
+        val ms = next.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ms, pi)
+    }
+
+    fun fireHomework(c: Context) {
+        Settings.init(c)
+        if (Settings.homeworkRemind) {
+            val now = LocalDateTime.now()
+            val today = now.toLocalDate()
+            val evening = now.hour >= 12
+            val day = if (evening) today.plusDays(1) else today
+            val list = LessonNotes.savedHomework(c).filter { it.due == day && !LessonNotes.isDone(c, it.id) }
+            if (list.isNotEmpty()) {
+                post(
+                    c, 1002, CH_HOMEWORK,
+                    if (evening) "🏠 ДЗ на завтра: ${list.size}" else "🏠 ДЗ на сегодня: ${list.size}",
+                    list.joinToString("\n") { "${it.title}: ${it.body.replace("\n", " ").take(120)}" }
+                )
+            }
+        }
+        scheduleHomework(c)
+    }
+
     /** Фоновая проверка новых сообщений (раз в ~15 минут) — только если вошли в аккаунт. */
     fun scheduleChat(c: Context) {
         Settings.init(c)
@@ -142,9 +187,16 @@ class LessonReceiver : BroadcastReceiver() {
     }
 }
 
+class HomeworkReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        Notify.fireHomework(context)
+    }
+}
+
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Notify.scheduleLesson(context)
+        Notify.scheduleHomework(context)
         Notify.scheduleChat(context)
         Widgets.updateAll(context)
     }
@@ -156,6 +208,8 @@ class ChatWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         Settings.init(c)
         if (!Settings.chatNotify || !Api.configured()) return Result.success()
         val me = Session.user(c) ?: return Result.success()
+        // сообщения, написанные без сети, уходят в фоне
+        Outbox.rooms(c).forEach { runCatching { Outbox.flush(c, it) } }
         for (room in Rooms.list(c)) {
             val seen = Rooms.seen(c, room)
             val list = Api.fetchMessages(c, room, seen).getOrNull() ?: continue

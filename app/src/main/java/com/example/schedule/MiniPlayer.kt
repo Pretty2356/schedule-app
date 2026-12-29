@@ -14,6 +14,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -61,6 +65,9 @@ internal object NowPlaying {
     var cover by mutableStateOf<ImageBitmap?>(null)
     var playing by mutableStateOf(false)
     var durationMs by mutableLongStateOf(0L)
+
+    /** Трек сейчас опубликован в профиле (чтобы снять его, когда музыка остановилась). */
+    var published = false
 
     private var posMs = 0L
     private var posTime = 0L
@@ -262,7 +269,11 @@ internal fun MiniPlayerBar(modifier: Modifier = Modifier) {
 
 // ───────────────────────── Текст песни ─────────────────────────
 
-internal data class LyricsUi(val status: Int, val text: String = "") // 0 загрузка, 1 найден, 2 не найден, 3 нет сети
+internal data class LyricsUi(
+    val status: Int, // 0 загрузка, 1 найден, 2 не найден, 3 нет сети
+    val text: String = "",
+    val lines: List<Pair<Long, String>> = emptyList() // строки с таймкодами, если они есть
+)
 
 /** Тексты берутся из открытой базы LRCLIB (lrclib.net) по названию и исполнителю. */
 internal object Lyrics {
@@ -283,14 +294,39 @@ internal object Lyrics {
 
     private fun str(o: JSONObject, key: String) = if (o.isNull(key)) "" else o.optString(key)
 
+    private val LRC_LINE = Regex("^((?:\\[\\d+:\\d+(?:[.:]\\d+)?\\])+)(.*)$")
+    private val LRC_TAG = Regex("\\[(\\d+):(\\d+)(?:[.:](\\d+))?\\]")
+
+    /** Разбирает формат LRC: «[01:23.45] строка» в пары (время в мс, текст). */
+    internal fun parseLrc(s: String): List<Pair<Long, String>> {
+        val out = ArrayList<Pair<Long, String>>()
+        for (raw in s.lines()) {
+            val m = LRC_LINE.find(raw.trim()) ?: continue
+            val text = m.groupValues[2].trim().ifBlank { "♪" }
+            for (t in LRC_TAG.findAll(m.groupValues[1])) {
+                val min = t.groupValues[1].toLong()
+                val sec = t.groupValues[2].toLong()
+                val frac = t.groupValues[3]
+                val fracMs = when (frac.length) {
+                    0 -> 0L
+                    1 -> frac.toLong() * 100
+                    2 -> frac.toLong() * 10
+                    else -> frac.take(3).toLong()
+                }
+                out.add((min * 60_000 + sec * 1000 + fracMs) to text)
+            }
+        }
+        return out.sortedBy { it.first }
+    }
+
     private fun parse(o: JSONObject): LyricsUi? {
         if (o.optBoolean("instrumental")) return LyricsUi(1, "Инструментальная композиция, текста нет.")
         val plain = str(o, "plainLyrics")
-        if (plain.isNotBlank()) return LyricsUi(1, plain.trim())
         val synced = str(o, "syncedLyrics")
-        if (synced.isNotBlank()) {
-            val text = synced.lines().joinToString("\n") { it.replace(Regex("^\\[[^\\]]*\\]\\s*"), "") }.trim()
-            if (text.isNotBlank()) return LyricsUi(1, text)
+        val lines = if (synced.isNotBlank()) parseLrc(synced) else emptyList()
+        if (plain.isNotBlank()) return LyricsUi(1, plain.trim(), if (lines.size >= 3) lines else emptyList())
+        if (lines.isNotEmpty()) {
+            return LyricsUi(1, lines.joinToString("\n") { it.second }, if (lines.size >= 3) lines else emptyList())
         }
         return null
     }
@@ -343,8 +379,12 @@ internal fun LyricsDialog(artist: String, title: String, album: String, duration
         text = {
             when (ui.status) {
                 0 -> Text("Ищу текст…")
-                1 -> Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                    Text(ui.text, fontSize = 15.sp, lineHeight = 22.sp)
+                1 -> if (ui.lines.isNotEmpty()) {
+                    SyncedLyrics(ui.lines)
+                } else {
+                    Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                        Text(ui.text, fontSize = 15.sp, lineHeight = 22.sp)
+                    }
                 }
                 3 -> Text("Нужно подключение к сети.")
                 else -> Text("Текст этой песни не найден в базе.")
@@ -359,4 +399,37 @@ internal fun LyricsDialog(artist: String, title: String, album: String, duration
             }
         }
     )
+}
+
+/** Текст песни, который прокручивается и подсвечивает текущую строку по ходу трека. Нажатие на строку перематывает к ней. */
+@Composable
+private fun SyncedLyrics(lines: List<Pair<Long, String>>) {
+    var pos by remember { mutableStateOf(NowPlaying.positionMs()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            pos = NowPlaying.positionMs()
+            delay(250)
+        }
+    }
+    val idx = lines.indexOfLast { it.first <= pos + 200 }
+    val state = rememberLazyListState()
+    LaunchedEffect(idx) {
+        if (idx >= 0) state.animateScrollToItem(maxOf(0, idx - 2))
+    }
+    val base = LocalContentColor.current
+    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), state = state) {
+        itemsIndexed(lines) { i, line ->
+            val current = i == idx
+            Text(
+                line.second,
+                fontSize = if (current) 19.sp else 16.sp,
+                fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                color = if (current) base else base.copy(alpha = 0.5f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { NowPlaying.seekTo(line.first) }
+                    .padding(vertical = 6.dp)
+            )
+        }
+    }
 }

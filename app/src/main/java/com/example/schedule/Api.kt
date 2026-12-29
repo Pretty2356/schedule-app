@@ -152,6 +152,8 @@ with check (auth.uid() = user_id);
 create policy "update own profile" on public.profiles for update to authenticated
 using (auth.uid() = user_id) with check (auth.uid() = user_id);
 grant select, insert, update on public.profiles to authenticated;
+alter table public.profiles add column if not exists now_playing text;
+alter table public.profiles add column if not exists now_playing_at timestamptz;
 create or replace function public.touch_profile(p_name text) returns void language sql as $$
   insert into public.profiles (user_id, name, last_seen) values (auth.uid(), coalesce(p_name, ''), now())
   on conflict (user_id) do update
@@ -342,6 +344,7 @@ create table if not exists public.lesson_notes (
 );
 create index if not exists lesson_notes_group_date_idx on public.lesson_notes (group_key, lesson_date);
 create index if not exists lesson_notes_key_idx on public.lesson_notes (group_key, lesson_key);
+alter table public.lesson_notes add column if not exists due_date date;
 alter table public.lesson_notes enable row level security;
 drop policy if exists "read lesson notes" on public.lesson_notes;
 drop policy if exists "add lesson notes" on public.lesson_notes;
@@ -870,6 +873,28 @@ fun deleteMessage(
             }
         }
 
+        /** Кто что слушает: user_id -> (трек, время обновления в мс). Ошибка, если колонок в базе ещё нет. */
+        fun fetchNowPlaying(c: Context): Result<Map<String, Pair<String, Long>>> = runCatching {
+            val (code, text) = call(
+                "GET", "/rest/v1/profiles?now_playing=not.is.null&select=user_id,now_playing,now_playing_at", null, token(c)
+            )
+            if (code !in 200..299) throw Exception(errorText(code, text))
+            val arr = JSONArray(text)
+            val out = HashMap<String, Pair<String, Long>>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val at = if (o.isNull("now_playing_at")) 0L else runCatching {
+                    java.time.OffsetDateTime.parse(o.optString("now_playing_at")).toInstant().toEpochMilli()
+                }.getOrDefault(0L)
+                out[o.getString("user_id")] = o.optString("now_playing") to at
+            }
+            out
+        }
+
+        /** Публикует (или снимает, если null) текущий трек в профиле. */
+        fun setNowPlaying(c: Context, track: String?): Result<Boolean> =
+            patch(c, JSONObject().put("now_playing", track ?: JSONObject.NULL).put("now_playing_at", java.time.Instant.now().toString()))
+
         /** Загружает JPEG аватарки в бакет avatars и возвращает путь. */
         fun uploadAvatar(c: Context, jpeg: ByteArray): Result<String> = runCatching {
             if (jpeg.size > 2 * 1024 * 1024) throw Exception("Фото слишком большое")
@@ -934,46 +959,55 @@ fun deleteMessage(
                     body = o.optString("body"),
                     author = o.optString("author"),
                     userId = o.optString("user_id"),
-                    createdAt = o.optString("created_at")
+                    createdAt = o.optString("created_at"),
+                    dueDate = if (o.isNull("due_date")) "" else o.optString("due_date")
                 )
             }
         }
 
         private const val COLUMNS = "id,lesson_key,kind,body,author,user_id,created_at"
+        private const val COLUMNS_DUE = "$COLUMNS,due_date"
+
+        /** Запрос со сроком сдачи; если колонки due_date в базе ещё нет, повторяет без неё. */
+        private fun getNotes(c: Context, path: (String) -> String): List<LessonNote> {
+            var (code, text) = call("GET", path(COLUMNS_DUE), null, token(c))
+            if (code == 400 && text.contains("due_date")) {
+                val r = call("GET", path(COLUMNS), null, token(c))
+                code = r.first
+                text = r.second
+            }
+            if (code !in 200..299) throw Exception(noteError(code, text))
+            return parse(text)
+        }
 
         fun fetchRange(c: Context, group: String, from: java.time.LocalDate, to: java.time.LocalDate): Result<List<LessonNote>> = runCatching {
-            val (code, text) = call(
-                "GET",
-                "/rest/v1/lesson_notes?group_key=eq.${enc(group)}&lesson_date=gte.$from&lesson_date=lte.$to&select=$COLUMNS&order=created_at.asc&limit=1000",
-                null, token(c)
-            )
-            if (code !in 200..299) throw Exception(noteError(code, text))
-            parse(text)
+            getNotes(c) { cols ->
+                "/rest/v1/lesson_notes?group_key=eq.${enc(group)}&lesson_date=gte.$from&lesson_date=lte.$to&select=$cols&order=created_at.asc&limit=1000"
+            }
         }
 
         fun fetchLesson(c: Context, group: String, lessonKey: String): Result<List<LessonNote>> = runCatching {
-            val (code, text) = call(
-                "GET",
-                "/rest/v1/lesson_notes?group_key=eq.${enc(group)}&lesson_key=eq.${enc(lessonKey)}&select=$COLUMNS&order=created_at.asc&limit=200",
-                null, token(c)
-            )
-            if (code !in 200..299) throw Exception(noteError(code, text))
-            parse(text)
+            getNotes(c) { cols ->
+                "/rest/v1/lesson_notes?group_key=eq.${enc(group)}&lesson_key=eq.${enc(lessonKey)}&select=$cols&order=created_at.asc&limit=200"
+            }
         }
 
         fun add(
             c: Context, group: String, lessonKey: String, date: java.time.LocalDate,
-            kind: String, body: String, author: String
+            kind: String, body: String, author: String, due: java.time.LocalDate? = null
         ): Result<Boolean> = runCatching {
-            val json = JSONObject()
+            val obj = JSONObject()
                 .put("group_key", group)
                 .put("lesson_key", lessonKey)
                 .put("lesson_date", date.toString())
                 .put("kind", kind)
                 .put("body", body)
                 .put("author", author)
-                .toString()
-            val (code, text) = call("POST", "/rest/v1/lesson_notes", json, token(c), "return=minimal")
+            if (due != null) obj.put("due_date", due.toString())
+            val (code, text) = call("POST", "/rest/v1/lesson_notes", obj.toString(), token(c), "return=minimal")
+            if (code == 400 && text.contains("due_date")) {
+                throw Exception("Выполните MIGRATION_2.sql в Supabase, чтобы сохранять срок сдачи")
+            }
             if (code !in 200..299) throw Exception(noteError(code, text))
             true
         }
